@@ -169,13 +169,13 @@ module ReviewNotes
     # N11: the shape is checked here; what is kept is the app's choice (Config#keep_where).
     def where(value)
       ReviewNotes.invalid!("where is an object") unless value.is_a?(Hash)
-      params = value.fetch("params", {})
+      params = value["params"] || {}
       valid = params.is_a?(Hash) && params.size <= 32 &&
               params.all? { |name, item| short?(name) && item.is_a?(String) && short?(item) }
       ReviewNotes.invalid!("where.params is at most 32 names and values of at most 512") unless valid
       hash = value["hash"]
       ReviewNotes.invalid!("where.hash is a string of at most 512") unless hash.nil? || (hash.is_a?(String) && short?(hash))
-      dropped = value.fetch("dropped", 0)
+      dropped = value["dropped"] || 0
       ReviewNotes.invalid!("where.dropped is 0 to 10000") unless dropped.is_a?(Integer) && dropped.between?(0, 10_000)
       @config.keep_where(params, hash, dropped)
     end

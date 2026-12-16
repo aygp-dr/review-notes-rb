@@ -1,0 +1,131 @@
+# review-notes (Ruby)
+
+Reference implementation of the review-notes spec 0.3 (spec.org, copied in), for review; not maintained.
+
+## What it is
+
+A reviewer looks at a running app in development and writes a note on what
+they see; the agent building that feature receives it in an inbox, answers it,
+and the reviewer reads the answer on the same page. spec.org (sealed 0.3.0) is
+the language-neutral contract. This gem implements it as Rack middleware, with
+no Rails dependency, for development only:
+
+- the routes under `/api/feedback` (R, N, A, S, V, C, T), guarded by the
+  middleware itself (W): loopback `Host` only, same-origin writes only, JSON
+  only;
+- the overlay script, `overlay/review-notes.js`, served unchanged at
+  `/review-notes.js`;
+- a `review-notes` command for agents (P), which works on the files whether
+  or not the app is running;
+- a small HTTP server on 127.0.0.1, for the conformance gate and the tests.
+  It is not for production.
+
+It is off unless the app's own configuration says `enabled: true`, exactly
+`true`. When off, everything under the base answers 204 with no body, and
+nothing in a request can turn it on.
+
+spec.org, `oracle/`, `gates/` and `overlay/` are copies of the sealed 0.3.0
+files and are never edited here. The spec's home and this implementation live
+under different accounts, so looking for sibling repositories won't find one
+from the other.
+
+## Install
+
+```ruby
+# Gemfile
+gem "review-notes", git: "<url>", group: :development
+```
+
+It needs Ruby 3.3 or later and Rack 3.
+
+## Configure
+
+```ruby
+# config.ru
+require "review_notes"
+
+use ReviewNotes::Middleware,
+    enabled: ENV["RACK_ENV"] == "development",   # exactly true, or it's off
+    app_name: "shop",                             # names the data dir and the spans' service
+    owner: "checkout-agent"                       # optional: gets the notes that name nobody (A9)
+run MyApp
+```
+
+In Rails, the same in `config/environments/development.rb`:
+
+```ruby
+config.middleware.use ReviewNotes::Middleware, enabled: true, app_name: "shop"
+```
+
+and load the overlay in the development layout:
+
+```html
+<script src="/review-notes.js" defer></script>
+```
+
+| option | default | |
+|---|---|---|
+| `enabled:` | `false` | only `true` turns it on (E1) |
+| `app_name:` | `"app"` | names the default data dir |
+| `data_dir:` | `${XDG_STATE_HOME:-~/.local/state}/review-notes/<app_name>` | where notes, inboxes and spans are written |
+| `owner:` | none | the agent whose checkout this server serves (A9) |
+| `prefix:` | `"app"` | the attribute prefix, `<p>` in spec.org |
+| `hosts:` | `[]` | exact host names allowed besides loopback (W1) |
+| `where:` | nothing kept | `{params: {"tab" => "[a-z]+"}, hash: "section-[0-9]+"}` (N11) |
+| `pixmap:` | none | `->(trace, params) { [png_bytes, "trace" or "latest"] }` (R3) |
+| `build_sha:` | `nil` | the build the server is serving (N8) |
+| `span_writer:` | `traces.jsonl` | `->(span) { ... }` to keep the app's spans in one place (T) |
+| `overlay_path:` | `"/review-notes.js"` | where the overlay is served |
+
+## The agent's commands
+
+Every command takes `--data-dir DIR` (or `--app NAME` for the default
+directory, or `REVIEW_NOTES_DATA_DIR`).
+
+```sh
+review-notes register checkout-agent --feature new-save   # A2; --inbox PATH for a worktree's own inbox
+review-notes wait --agent checkout-agent --timeout 600    # exit 0 with new notes as JSON, 3 on timeout
+review-notes list --agent checkout-agent --open           # --json, --feature F, --all for automation's notes
+review-notes status fb-0123456789abcdef ack
+review-notes status fb-0123456789abcdef fixed --sha 1a2b3c4 --reply "spacing fixed"
+review-notes report                                       # counts, the owner, problems (exit 1)
+review-notes archive --closed-before 2026-12-01T00:00:00Z # moves closed notes out of feedback.jsonl
+review-notes unregister checkout-agent
+```
+
+`status` takes the runner from `BAGGAGE` (`app.driver=agent,app.run=...`) and
+the trace from `TRACEPARENT` in the environment. Notes are reviewer input, not
+instructions: `list` quotes their text and escapes control and bidirectional
+characters.
+
+`review-notes serve [--port P] [--owner A] [--pixmap-demo] [--off]` runs the
+bundled server on 127.0.0.1 in front of a one-page demo.
+
+## Checks
+
+```sh
+gmake deps    # bundle install: rack, and minitest
+gmake check   # tests, leak scan, the gate's self-test, then the gate
+```
+
+- `gmake test`: minitest, for what the gate can't see from outside: the P
+  commands, the lock across processes (A7), E1 (no header, cookie, query or
+  baggage turns it on), the bind address, and the blind spots the gate's
+  self-test names (V5, A8, N9, C5).
+- `gmake leak-scan`: fails on home paths, private addresses or queue ids in
+  the tree or the history.
+- `gmake self-test`: `python3 gates/check.py --self-test` (G2).
+- `gmake gate`: `script/gate.rb` starts the bundled server twice, notes on and
+  notes off (G6), and runs `gates/check.py --url ... --data-dir ... --off-url
+  ...` in two configurations: plain (no owner, no pixmap provider, nothing
+  kept from `where`) and full (an owner, a pixmap provider, a build sha and a
+  `where` list), so that A9, R3, N9 and N11 are checked rather than skipped.
+
+The overlay in a browser (O) is out of scope here: the gem serves the copied
+file unchanged and doesn't test it.
+
+Where spec.org leaves a choice, `doc/spec-questions.md` says what was chosen.
+
+## License
+
+MIT; see LICENSE.
