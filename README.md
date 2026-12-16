@@ -1,3 +1,5 @@
+[![GitHub release](https://img.shields.io/github/v/release/aygp-dr/review-notes-rb)](https://github.com/aygp-dr/review-notes-rb/releases) [![License](https://img.shields.io/github/license/aygp-dr/review-notes-rb)](LICENSE) ![Ruby >= 3.3](https://img.shields.io/badge/ruby-%3E%3D%203.3-CC342D) ![Rack 3](https://img.shields.io/badge/rack-3-555555) [![spec 0.3.0](https://img.shields.io/badge/spec-0.3.0-blue)](spec.org) ![not on RubyGems](https://img.shields.io/badge/rubygems-not%20published-lightgrey)
+
 # review-notes (Ruby)
 
 Reference implementation of the review-notes spec 0.3 (spec.org, copied in), for review; not maintained.
