@@ -354,13 +354,72 @@ class IdentityTest < Minitest::Test
     assert_equal held, lines(File.join(root, "inbox", "lead.jsonl")).last["id"]
   end
 
+  # --- A9: each checkout its own data dir, with an app that names itself
+
+  # An app that names its spans (app_name:) and has a server per checkout, each
+  # with an owner. A9: two servers with notes on never share a data dir, so
+  # each claim's agents are its own dir's and the main dir's (A2), and removing
+  # a registration file ends it.
+  def test_named_app_servers_in_each_checkout_keep_their_own_data_dirs
+    main = make_repo(File.join(@scratch, "shop"))
+    home = add_worktree(main, File.join(@scratch, "wt", "home-page"), branch: "agent/home-page")
+    login = add_worktree(main, File.join(@scratch, "wt", "login"), branch: "agent/login")
+    server = lambda do |dir, owner|
+      ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, app_name: "shop", checkout: dir,
+                                                                    env: @env, owner: owner)
+    end
+    agents = ->(on) { JSON.parse(request(on, "GET", "/api/feedback").body)["agents"].map { |each| each["agent"] } }
+    on_main = server.call(main, "lead")
+    on_home = server.call(home, "home-page")
+    on_login = server.call(login, "login")
+
+    assert_equal [state_dir("acme", "shop", "root"), state_dir("acme", "shop", "home-page"), state_dir("acme", "shop", "login")],
+                 [on_main, on_home, on_login].map { |each| each.store.root }
+    assert_equal "shop", on_home.config.service_name
+    assert_equal ["lead"], agents.call(on_main)
+    assert_equal %w[home-page lead], agents.call(on_home)
+    assert_equal %w[lead login], agents.call(on_login)
+    assert_equal({ "owner" => "home-page" }, JSON.parse(File.read(File.join(state_dir("acme", "shop", "home-page"), "owner.json"))).slice("owner"))
+
+    File.delete(File.join(state_dir("acme", "shop", "root"), "agents", "lead.json"))
+    assert_equal ["home-page"], agents.call(on_home) # A2: removing the file ends the registration
+    assert_empty agents.call(on_main)
+  end
+
+  # V1 on a worktree's server reads that worktree's data dir, where `list`
+  # finds its notes, including a note copied in from an older dir.
+  def test_named_app_worktree_server_reads_the_notes_list_sees
+    main = make_repo(File.join(@scratch, "shop"))
+    home = add_worktree(main, File.join(@scratch, "wt", "home-page"), branch: "agent/home-page")
+    own = state_dir("acme", "shop", "home-page")
+    copied = { "record" => "note", "id" => "fb-0123456789abcdef", "time" => "2026-12-01T10:00:00.000Z",
+               "trace_id" => "0123456789abcdef0123456789abcdef", "status" => "open", "untrusted" => true,
+               "kind" => "bug", "target" => "dom", "path" => "/pets/1", "text" => "the photo is cut off",
+               "strokes" => [], "for" => { "feature" => "home-v2" }, "delivered" => ["home-page"],
+               "build" => { "sha" => nil }, "selector" => "html > body", "flags_source" => "page",
+               "driver" => "human", "ran" => { "server" => "unknown", "page" => "unknown" } }
+    FileUtils.mkdir_p(own)
+    File.write(File.join(own, "feedback.jsonl"), ReviewNotes.json_line(copied))
+
+    on_home = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, app_name: "shop", checkout: home,
+                                                                           env: @env, owner: "home-page")
+    listed = JSON.parse(run_cli(home, "list", "--agent", "home-page", "--json")[1]).map { |each| each["id"] }
+    assert_equal [copied["id"]], listed
+    read = JSON.parse(request(on_home, "GET", "/api/feedback?path=/pets/1").body)
+    assert_equal [1, [copied["id"]]], [read["total"], read["notes"].map { |each| each["id"] }]
+    assert_equal({ "feature" => "home-v2" }, read["notes"].first["for"])
+  end
+
   # --- overrides: the app's own options and the environment (I)
 
   def test_overrides
     main = make_repo(File.join(@scratch, "shop"))
     base = ->(**options) { ReviewNotes::Config.new(checkout: main, env: @env, **options) }
     assert_equal state_dir("acme", "shop", "root"), base.call.data_dir
-    assert_equal state_dir("shop-app"), base.call(app_name: "shop-app").data_dir # the 0.3 path, kept
+    named = base.call(app_name: "shop-app")
+    assert_equal state_dir("acme", "shop", "root"), named.data_dir # a service name, never a data dir (A9)
+    refute_nil named.identity
+    assert_equal state_dir("shop-app"), base.call(data_dir: state_dir("shop-app"), app_name: "shop-app").data_dir # 0.3's, given
     assert_equal "app", base.call.app_name
     assert_equal @data_dir, base.call(data_dir: @data_dir, app_name: "x").data_dir
     from_env = ReviewNotes::Config.new(checkout: main, env: @env.merge("REVIEW_NOTES_DATA_DIR" => @data_dir))

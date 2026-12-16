@@ -71,21 +71,29 @@ choice made here.
 
 ## Where its files are, by default (I)
 
-- **`app_name:` and I2.** `app_name:` still names the spans' service (default
-  `app`). Given explicitly, without `data_dir:`, it keeps 0.3's data dir,
-  `${XDG_STATE_HOME:-~/.local/state}/review-notes/<app_name>`, so an app
-  configured for 0.3 writes where it did; that is the app's own configuration
-  replacing the default, which I allows. Not given, the data dir is I2's. The
-  order is `data_dir:`, then `REVIEW_NOTES_DATA_DIR`, then `app_name:`, then
-  I2. The CLI's `--app NAME` is the same 0.3 path; `--data-dir` comes first.
+- **`app_name:` and I2 (A9).** `app_name:` names the spans' service (default
+  `app`) and nothing else. Until 0.4.0-draft.2's branch it also chose 0.3's
+  data dir, `${XDG_STATE_HOME:-~/.local/state}/review-notes/<app_name>`, when
+  given without `data_dir:`. That broke A9 ("Each checkout has its own data
+  dir... Two servers with notes on never share one"): an app that names
+  itself names itself the same in every checkout, so its main and worktree
+  servers shared one dir. Each server's start (A9) registered its owner there,
+  so every claim listed every server's owner (R1, A2), and a worktree's server
+  read notes from the shared dir while `list` read the worktree's own (V1
+  answered `total: 0` for notes `list` showed). A name for spans is not the
+  app's configuration of a data dir, so it no longer replaces I2's. The order
+  is `data_dir:`, then `REVIEW_NOTES_DATA_DIR`, then I2. An app kept on 0.3's
+  dir passes it as `data_dir:`. The CLI's `--app NAME` still reads and writes
+  0.3's path: a person names that directory, and it starts no server.
 - **Which checkout the middleware is in.** The app's working directory when
   the middleware is built (`Dir.pwd`, the app root under Rails and rackup);
   `checkout:` names another. The data dir is worked out when first needed, so
   an app that is off never runs git.
 - **Two dirs only with I2's own.** A linked worktree reads and registers in
   the main data dir (P1, P5) only when its data dir is I2's default. With
-  `--data-dir`, `REVIEW_NOTES_DATA_DIR` or `--app`, a command reads and
-  writes that one dir: nothing says where that checkout's main dir would be.
+  `--data-dir`, `REVIEW_NOTES_DATA_DIR` or `--app` (or `data_dir:` for the
+  middleware), a command reads and writes that one dir: nothing says where
+  that checkout's main dir would be.
 - **org and repo for a linked worktree** come from the main checkout: the
   `origin` remote is shared, and the ghq and `_local` fallbacks read the
   main checkout's path (the parent of `--git-common-dir` when that is a
@@ -221,3 +229,11 @@ choice made here.
   does. A note held in the worktree's own dir goes by both dirs'
   registrations; one held in the main data dir goes by the main data dir's
   only, which are what its server would see.
+
+## Registrations are read, never kept (A2)
+
+- **Where a claim's `agents` come from.** Each request reads `agents/` in the
+  server's data dir and, in a linked worktree with I2's dir, the main data
+  dir's; nothing is held between requests. The owner's registration (A9) is a
+  file written at start, so removing it ends it like any other, and a server
+  doesn't write it again until it restarts.

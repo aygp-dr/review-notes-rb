@@ -7,8 +7,9 @@ module ReviewNotes
                 :pixmap, :build_sha, :service_name, :overlay_path, :span_writer
 
     # enabled:      exactly true turns review notes on (E1); anything else is off
-    # app_name:     names the spans' service ("app"); given, the data dir is review-notes/<app_name> as before
-    # data_dir:     default REVIEW_NOTES_DATA_DIR, else I2's, from the checkout's git identity
+    # app_name:     names the spans' service ("app"); it never chooses the data dir (A9)
+    # data_dir:     default REVIEW_NOTES_DATA_DIR, else I2's, from the checkout's git identity;
+    #               0.3's review-notes/<app_name> only when given here
     # checkout:     the directory whose git identity names the default data dir (I1); default Dir.pwd
     # env:          where XDG_STATE_HOME and REVIEW_NOTES_DATA_DIR are read; default ENV
     # owner:        the agent whose checkout this server serves (A9); the claim's identity.agent (R1)
@@ -28,7 +29,6 @@ module ReviewNotes
                    service_name: nil, overlay_path: "/review-notes.js", checkout: nil, env: ENV,
                    identity: nil, main_data_dir: nil)
       @enabled = enabled.equal?(true)
-      @named_app = !app_name.nil?
       @app_name = (app_name || "app").to_s
       raise ArgumentError, "app_name must match [A-Za-z0-9._-]+" unless @app_name.match?(/\A[A-Za-z0-9._-]+\z/)
 
@@ -60,7 +60,7 @@ module ReviewNotes
 
     # The checkout's identity (I1-I4), or nil when the data dir doesn't come from it.
     def identity
-      return nil if @given_data_dir || !@env["REVIEW_NOTES_DATA_DIR"].to_s.empty? || @named_app
+      return nil if @given_data_dir || !@env["REVIEW_NOTES_DATA_DIR"].to_s.empty?
 
       checkout_identity
     end
@@ -109,12 +109,12 @@ module ReviewNotes
 
     private
 
-    # data_dir: wins, then REVIEW_NOTES_DATA_DIR, then an app_name: given (the
-    # 0.3 path, kept), then I2's per-checkout dir.
+    # data_dir: wins, then REVIEW_NOTES_DATA_DIR, then I2's per-checkout dir.
+    # Not app_name: one name shared by every checkout's server would put them
+    # all in one data dir, which A9 forbids.
     def default_data_dir
       from_env = @env["REVIEW_NOTES_DATA_DIR"].to_s
       return from_env unless from_env.empty?
-      return File.join(Identity.state_home(@env), "review-notes", @app_name) if @named_app
 
       identity.data_dir
     end

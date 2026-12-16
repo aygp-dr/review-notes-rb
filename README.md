@@ -291,7 +291,7 @@ overlay's tag in the layout only when it is mounted.
 | option | default | |
 |---|---|---|
 | `enabled:` | `false` | only `true` turns it on (E1) |
-| `app_name:` | `"app"` | names the spans' service; given without `data_dir:`, the data dir is 0.3's `.../review-notes/<app_name>` |
+| `app_name:` | `"app"` | names the spans' service; never the data dir (0.3 used `.../review-notes/<app_name>`: pass it as `data_dir:` to keep it) |
 | `data_dir:` | the checkout's own, below | where notes, inboxes and spans are written |
 | `checkout:` | `Dir.pwd` | the directory whose git identity names the default data dir |
 | `owner:` | none | the agent whose checkout this server serves (A9); the claim's `identity.agent` |
@@ -307,7 +307,7 @@ overlay's tag in the layout only when it is mounted.
 
 ### Where its files are, by default
 
-With no `data_dir:` (and no `app_name:`), each checkout gets its own data dir,
+With no `data_dir:`, each checkout gets its own data dir,
 from git (spec.org I):
 
 ```
