@@ -65,13 +65,19 @@ module ReviewNotes
       !value.match?(/[?#]/) && !value.match?(CONTROL) && value.length <= CAPS.fetch("path")
   end
 
-  # C4: one line, quoted, with control and bidirectional characters escaped.
-  # Used for JSON (where these can only be inside strings) and for text output.
-  def self.escape_unsafe(text)
-    text.gsub(UNSAFE_FOR_TERMINAL) { |char| format("\\u%04x", char.ord) }
+  # C4: control and bidirectional characters escaped, for text on a terminal.
+  def self.escape_unsafe(text, unsafe = UNSAFE_FOR_TERMINAL)
+    text.gsub(unsafe) { |char| format("\\u%04x", char.ord) }
   end
 
-  def self.json_line(object) = "#{escape_unsafe(JSON.generate(object))}\n"
+  # JSON that is safe to print: the generator escapes U+0000-U+001F itself,
+  # and the rest of C4's list can only be inside strings, where \uXXXX is valid.
+  def self.safe_json(object, pretty: false)
+    escape_unsafe(pretty ? JSON.pretty_generate(object) : JSON.generate(object), /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/)
+  end
+
+  # A record is one line whatever its text contains (C4).
+  def self.json_line(object) = "#{safe_json(object)}\n"
 
   # Percent-decoding for a query or baggage value; nil when it isn't valid UTF-8.
   def self.unescape(value)

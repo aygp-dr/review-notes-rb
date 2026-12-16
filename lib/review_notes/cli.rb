@@ -112,7 +112,7 @@ module ReviewNotes
       views = selected(options)
       views = views.select(&:waiting_on_agent?) if options[:open]
       if options[:json]
-        @out.puts(ReviewNotes.escape_unsafe(JSON.pretty_generate(views.map { |view| listed(view) })))
+        @out.puts(ReviewNotes.safe_json(views.map { |view| listed(view) }, pretty: true))
       else
         views.each { |view| @out.puts(line(view)) }
       end
@@ -156,7 +156,7 @@ module ReviewNotes
       loop do
         fresh = selected(options).select { |view| %w[open reopened].include?(view.status) }
         unless fresh.empty?
-          @out.puts(ReviewNotes.escape_unsafe(JSON.pretty_generate(fresh.map { |view| listed(view) })))
+          @out.puts(ReviewNotes.safe_json(fresh.map { |view| listed(view) }, pretty: true))
           return 0
         end
         return 3 if deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
