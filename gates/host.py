@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Host-app profile gate (host.org): an app on in development, absent in production. Standard library only.
+"""Host-app profile gate (host.org): an app on in development, installed and off, absent in production. Standard library only.
 
   python3 gates/host.py --self-test
-  python3 gates/host.py --mode dev  --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base B] [--own-overlay]
-  python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base B]
+  python3 gates/host.py --mode dev     --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base B] [--own-overlay]
+  python3 gates/host.py --mode dev-off --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base B]
+  python3 gates/host.py --mode prod    --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base B]
 
 Exit 0 pass, 1 a rule failed (one line each, rule first), 2 could not check (never a pass).
 It knows no framework: it reads the app's URL over HTTP, and nothing else (H1).
@@ -15,6 +16,7 @@ import json
 import pathlib
 import re
 import secrets
+import socket
 import sys
 import urllib.parse
 
@@ -30,7 +32,10 @@ BASE = json.loads((ROOT / "oracle" / "manifest.json").read_text())["base"]
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 JAVASCRIPT = {"text/javascript", "application/javascript"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+MODES = ("dev", "dev-off", "prod")
 TIMEOUT_S = 10
+FLAG = re.compile(r"[A-Za-z0-9._-]{1,64}")  # spec N4
+LINGER_S = 0.5  # F1: how long to wait for bytes after a 204's headers
 
 
 class CannotCheck(Exception):
@@ -52,15 +57,47 @@ class Reply:
 
 
 class Scripts(html.parser.HTMLParser):
+    """A page's script sources, and the content of each review-notes-flags meta element (spec O11)."""
+
     def __init__(self):
         super().__init__()
-        self.sources = []
+        self.sources, self.flags = [], []
 
     def handle_starttag(self, tag, attrs):
+        named = dict(attrs)
         if tag == "script":
-            src = dict(attrs).get("src")
+            src = named.get("src")
             if src:
                 self.sources.append(src)
+        if tag == "meta" and (named.get("name") or "").strip().lower() == "review-notes-flags":
+            self.flags.append(named.get("content"))
+
+
+def flags_problem(content):
+    """D8: what is wrong with a review-notes-flags meta element's content, or None."""
+    if content is None:
+        return "has no content"
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return f"isn't JSON: {content[:60]!r}"
+    if not isinstance(value, dict) or set(value) != {"flags", "overridden"}:
+        return f"isn't {{\"flags\", \"overridden\"}}: {content[:60]!r}"
+    flags, overridden = value["flags"], value["overridden"]
+    if not isinstance(flags, dict):
+        return f"has flags that aren't an object: {flags!r}"[:120]
+    bad = [f"{key}={variant!r}" for key, variant in flags.items()
+           if not (FLAG.fullmatch(key) and isinstance(variant, str) and FLAG.fullmatch(variant))]
+    if bad:
+        return f"has a key or variant that isn't [A-Za-z0-9._-]{{1,64}}: {bad[0][:80]}"
+    if not isinstance(overridden, list) or not all(isinstance(key, str) for key in overridden):
+        return f"has overridden that isn't a list of keys: {overridden!r}"[:120]
+    if len(set(overridden)) != len(overridden):
+        return "repeats a key in overridden"
+    missing = [key for key in overridden if key not in flags]
+    if missing:
+        return f"overrides {missing[0][:64]!r}, which isn't in flags"
+    return None
 
 
 def identity_shaped(identity):
@@ -114,6 +151,37 @@ class HostGate:
             raise CannotCheck(f"{method} {path}: {problem}") from problem
         finally:
             connection.close()
+
+    def send_raw(self, method, path, body=None, headers=None):
+        """F1: the answer as bytes, read until the app closes or goes quiet, so a body after a 204's headers shows."""
+        data = b"" if body is None else json.dumps(body).encode()
+        sent = {"Host": self.host, **(headers or {}), "Connection": "close"}
+        if body is not None:
+            sent.update({"Content-Type": "application/json", "Content-Length": str(len(data))})
+        head = "".join(f"{key}: {value}\r\n" for key, value in sent.items())
+        chunks = []
+        try:
+            with socket.create_connection(self.connect, timeout=TIMEOUT_S) as raw:
+                raw.sendall(f"{method} {path} HTTP/1.1\r\n{head}\r\n".encode() + data)
+                while True:
+                    if b"\r\n\r\n" in b"".join(chunks):
+                        raw.settimeout(LINGER_S)  # the headers are in: what follows is the body, if any
+                    try:
+                        piece = raw.recv(65536)
+                    except socket.timeout:
+                        if b"\r\n\r\n" in b"".join(chunks):
+                            break
+                        raise
+                    if not piece:
+                        break
+                    chunks.append(piece)
+        except OSError as problem:
+            raise CannotCheck(f"{method} {path}: {problem}") from problem
+        answer, _, rest = b"".join(chunks).partition(b"\r\n\r\n")
+        lines = answer.decode("latin-1").split("\r\n")
+        found = re.match(r"HTTP/1\.\d (\d{3})", lines[0])
+        fields = {key.strip().lower(): value.strip() for key, _, value in (line.partition(":") for line in lines[1:])}
+        return Reply(int(found.group(1)) if found else 0, fields, rest)
 
     def context(self, driver="ops"):
         return {"traceparent": f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01",
@@ -181,6 +249,7 @@ class HostGate:
             tagged = [s for s in self.page_sources(page)
                       if (s.scheme, s.netloc) == (origin.scheme, origin.netloc) and s.path == self.script]
             self.expect("D3", tagged, f"{self.page} has no <script> for {self.script} on its own origin")
+            self.check_flags_meta(page)
 
         try:
             foreign = self.post_note({"Origin": "http://rn-host.example"})
@@ -202,6 +271,44 @@ class HostGate:
                         self.expect("D6", status == 200, f"a status wontfix for {note_id} is {status}, not 200")
         finally:
             self.close_filed()
+
+    def check_flags_meta(self, page):
+        """D8: the page's flags meta element (spec O11), when it has one, is well formed. Absent passes."""
+        parser = Scripts()
+        parser.feed(page.body.decode("utf-8", "replace"))
+        if not parser.flags:
+            return
+        if self.expect("D8", len(parser.flags) == 1, f"{self.page} has {len(parser.flags)} review-notes-flags meta elements, not one"):
+            problem = flags_problem(parser.flags[0])
+            self.expect("D8", problem is None, f"{self.page}'s review-notes-flags meta {problem}")
+
+    # --- dev, installed and off
+
+    def run_dev_off(self):
+        page = self.send("GET", self.page)
+        found = []
+        for path in (self.base, f"{self.base}/capture", f"{self.base}/fb-0000000000000000",
+                     f"{self.base}/fb-0000000000000000/route", f"{self.base}/rn-host"):
+            for method in METHODS:
+                body = {} if method in ("POST", "PUT", "PATCH") else None
+                for attempt in ("first", "second"):  # F1: a reused (frozen, shared) response shows the second time
+                    reply = self.send_raw(method, path, body, self.context())
+                    length = reply.headers.get("content-length")
+                    if reply.status != 204 or reply.body or length not in (None, "0"):
+                        found.append(f"{method} {path} ({attempt} time) is {reply.status}"
+                                     + (f" with a body of {len(reply.body)} bytes" if reply.body else "")
+                                     + (f" with Content-Length {length}" if length not in (None, "0") else ""))
+        self.expect("F1", not found, "not 204 with no body: " + "; ".join(found[:4])
+                    + (f"; {len(found) - 4} more" if len(found) > 4 else ""))
+
+        if self.expect("F2", page.status == 200 and page.media_type() == "text/html",
+                       f"GET {self.page} is {page.status} {page.media_type() or '-'}, not 200 text/html"):
+            name = self.script.rsplit("/", 1)[-1]
+            tagged = [s.geturl() for s in self.page_sources(page) if s.path.endswith("/" + name)]
+            self.expect("F2", not tagged, f"{self.page} has a <script> for {tagged[0] if tagged else ''} while the server is off")
+            if tagged:
+                script = self.send("GET", self.script)
+                self.expect("F3", script.status != 404, f"{self.page} names {tagged[0]}, and GET {self.script} is a 404")
 
     # --- prod
 
@@ -226,14 +333,14 @@ class HostGate:
             self.expect("X3", not tagged, f"{self.page} has a <script> for {tagged[0] if tagged else ''}")
 
     def run_all(self):
-        (self.run_dev if self.mode == "dev" else self.run_prod)()
+        {"dev": self.run_dev, "dev-off": self.run_dev_off, "prod": self.run_prod}[self.mode]()
         return self.failures
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--mode", choices=("dev", "prod"))
+    parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--url")
     parser.add_argument("--page", default="/")
     parser.add_argument("--script", default="/review-notes.js")

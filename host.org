@@ -85,6 +85,7 @@ where a server that answers off with a shared or frozen response breaks.
 #+begin_src bash
 python3 gates/host.py --self-test
 python3 gates/host.py --mode dev  --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback] [--own-overlay]
+python3 gates/host.py --mode dev-off --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
 python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
 #+end_src
 - *H1* It uses only the Python standard library, and talks only to a
@@ -107,7 +108,8 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--scr
 * Changes
 - 0.2.0-draft.2: for spec 0.4.0-draft.4 (drydock o46). Mode =dev-off= (F1-F3):
   installed and off, each route asked twice. D8: the page's flags meta
-  element, when present, is well formed.
+  element, when present, is well formed. =gates/host.py= checks F1-F3
+  (=--mode dev-off=) and D8 (in dev).
 - 0.2.0-draft.1: for spec 0.4.0-draft.2. D1 compares the claim with the
   spec's version less its draft suffix, as R1 states a claim's =spec=. D7, the claim's =identity=. The
   overlay shows it (O9) and names its default target (O10), so the overlay no

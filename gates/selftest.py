@@ -38,7 +38,7 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f]")
 BUILD = {"sha": "5e1f7e57"}
 RULES = ("E1 E2 W1 W2 W3 W4 W5 W6 R1 R2 R3 R4 R5 R6 N1 N2 N3 N4 N5 N6 N7 N8 N9 N10 N11 A1 A2 A3 A4 A5 A6 A7 A8 A9 "
-         "S1 S2 S3 S4 S5 V1 V2 V3 V4 V5 V6 V7 C1 C2 C3 C4 C5 T1 T2 T3").split()
+         "S1 S2 S3 S4 S5 S6 V1 V2 V3 V4 V5 V6 V7 C1 C2 C3 C4 C5 T1 T2 T3").split()
 
 
 def matches(name, value):
@@ -814,8 +814,11 @@ class Honest:
             record["sha"] = body["sha"]
         if "reply" in body:
             record["reply"] = self.field_reply(body["reply"])
-        record = self.shape_status(record)
         with self.locked():
+            target = self.status_target(note)
+            if target is not None and self.status_refused(record, target):
+                self.refuse_status(record, target)
+            record = self.shape_status(record)
             if self.reaches_inbox(status):
                 self.deliver(record, self.current_delivered(note), self.registrations())
             self.append(self.data / "feedback.jsonl", record)
@@ -824,6 +827,18 @@ class Honest:
 
     def shape_status(self, record):
         return record
+
+    def status_target(self, note):
+        """S6: after a route, the agent the last route names; None before any route."""
+        routes = self.routes_of(note["id"])
+        return routes[-1]["for"]["agent"] if routes else None
+
+    def status_refused(self, record, target):
+        """S6: a runner that names another agent. No agent named is the reviewer, always taken."""
+        return "agent" in record and record["agent"] != target
+
+    def refuse_status(self, record, target):
+        raise Refusal(409, "conflict", f"this note is for {target}; route it to send it elsewhere")
 
     def status_answer(self, record):
         return record
@@ -1625,6 +1640,17 @@ liar("routes are left out of history", "V2", shown_note=lambda self, note, histo
     **Honest.shown_note(self, note, history), "history": [self.shown_status(r) for r in history if r["record"] == "status"]})
 liar("no for read back", "V2", shown_note=lambda self, note, history: {
     k: v for k, v in Honest.shown_note(self, note, history).items() if k != "for"})
+# S6: after a route only the routed agent or the reviewer writes a status (0.4.0-draft.4)
+def refused_but_written(self, record, target):
+    self.append(self.data / "feedback.jsonl", record)
+    Honest.refuse_status(self, record, target)
+
+
+liar("takes a status from an agent it wasn't routed to", "S6", status_refused=lambda self, record, target: False)
+liar("refuses the reviewer", "S6", status_refused=lambda self, record, target: record.get("agent") != target)
+liar("answers 409 but writes the status", "S6", refuse_status=refused_but_written)
+liar("keeps the first route's target", "S6", status_target=lambda self, note: next(
+     (route["for"]["agent"] for route in self.routes_of(note["id"])), None))
 liar("for is null when none", "V2", shown_note=lambda self, note, history: {
     **Honest.shown_note(self, note, history), "for": Honest.current_for(self, note, history) or None})
 
@@ -1677,11 +1703,12 @@ def gate_once(index, config):
     started = time.time()
     with tempfile.TemporaryDirectory(prefix="rn-selftest-") as folder:
         with serving(app_class(folder, **configure(config, check))) as url, serving(app_class(folder, on=False)) as off_url:
+            gate = check.Gate(url, folder, BASE, off_url)
             try:
-                failures = check.Gate(url, folder, BASE, off_url).run_all()
+                failures = gate.run_all()
             except check.CannotCheck as problem:
                 failures = [f"cannot-check {problem}"]
-    return failures, time.time() - started
+    return failures, time.time() - started, [line for line in gate.notes if line.startswith("C3 retried")]
 
 
 def gate_elsewhere():
@@ -1753,9 +1780,12 @@ def calibrate():
         liars = [(entry, pool.submit(gate_once, index, entry.config)) for index, entry in enumerate(LIARS)]
         unseen = [(entry, pool.submit(gate_once, len(LIARS) + index, entry.config)) for index, entry in enumerate(BLIND)]
         elsewhere = pool.submit(gate_elsewhere)
+        retried = []
         for config, future in honest:
             problems += [f"honest ({config}) failed: {line}" for line in future.result()[0]]
+            retried += [f"honest ({config}): {line}" for line in future.result()[2]]
         for entry, future in liars:
+            retried += [f"{entry.rule} liar {entry.name!r}: {line}" for line in future.result()[2]]
             wrong = judge(entry, future.result()[0])
             if wrong:
                 problems.append(wrong)
@@ -1766,6 +1796,8 @@ def calibrate():
             problems.append("G3 the gate checked a data dir that the server doesn't write to")
     for line in problems:
         print(line)
+    for line in retried:
+        print(f"note: {line}")  # Gate flake, .meta/handoff.org: each retry, its reason and both results
     lied = {entry.rule for entry in LIARS}
     print(f"honest: {len(CONFIGS)} configurations ({'; '.join(CONFIGS)})")
     print(f"liars: {len(LIARS)}, over {len(lied)} rules")

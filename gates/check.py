@@ -13,6 +13,7 @@ import contextlib
 import datetime
 import http.client
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -149,9 +150,10 @@ class Gate:
             self.fail(rule, message)
         return bool(condition)
 
-    def context(self, trace=None, parent=None, driver="ops"):
-        return {"traceparent": f"00-{trace or secrets.token_hex(16)}-{parent or secrets.token_hex(8)}-01",
-                "baggage": f"{self.prefix}.driver={driver},{self.prefix}.run={self.run},gen_ai.agent.name=rn-check"}
+    def context(self, trace=None, parent=None, driver="ops", agent="rn-check"):
+        """The runner in baggage (T). agent=None names no agent: the reviewer, as S6 reads it."""
+        baggage = f"{self.prefix}.driver={driver},{self.prefix}.run={self.run}" + (f",gen_ai.agent.name={agent}" if agent else "")
+        return {"traceparent": f"00-{trace or secrets.token_hex(16)}-{parent or secrets.token_hex(8)}-01", "baggage": baggage}
 
     def lines(self, path):
         try:
@@ -640,11 +642,34 @@ class Gate:
         self.expect("C3", cut.status == 201 and 0 < len(stored) <= CAPS["snapshot"], f"a long snapshot got {cut.status}, {len(stored)} stored")
         self.expect("C3", "<script" not in stored.lower() and "evil" not in stored.lower(), "an unclosed script survived the cut")
         for piece in ("<script>", "<!--", "<a b='", "<a " + "x" * 50):
-            started = time.time()
-            reply = self.post(self.body(snapshot=piece * (2_000_000 // len(piece))))
-            took = time.time() - started
+            body = self.body(snapshot=piece * (2_000_000 // len(piece)))
+            reply, took = self.timed_post(body)
+            why = self.c3_retry_reason(reply, took)
+            if why:
+                first = f"{reply.status} in {took:.1f} s" + (f" ({reply.body.decode(errors='replace')[:80]})" if reply.status == 0 else "")
+                time.sleep(0.5)
+                reply, took = self.timed_post(body)
+                self.notes.append(f"C3 retried a 2 MB snapshot of {piece[:8]!r} once, {why}: first {first}, "
+                                  f"then {reply.status} in {took:.1f} s (1-minute load {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores)")
+            # the assertion is the same with or without the retry: 201, in under 1 s
             self.expect("C3", reply.status == 201 and took < 1.0,
-                        f"a 2 MB snapshot of {piece[:8]!r} got {reply.status} in {took:.1f} s, not 201 in under 1 s")
+                        f"a 2 MB snapshot of {piece[:8]!r} got {reply.status} in {took:.1f} s, not 201 in under 1 s"
+                        + (f" (no answer: {reply.body.decode(errors='replace')[:80]})" if reply.status == 0 else ""))
+
+    def timed_post(self, body):
+        started = time.time()
+        reply = self.post(body)
+        return reply, time.time() - started
+
+    @staticmethod
+    def c3_retry_reason(reply, took):
+        """Gate flake (.meta/handoff.org): under load a 2 MB post once got no answer at all. Retry once, and only when
+        the first try says nothing about the server: no HTTP answer, or a slow 201 while the box is over its core count."""
+        if reply.status == 0:
+            return "no HTTP answer"
+        if reply.status == 201 and took >= 1.0 and os.getloadavg()[0] > (os.cpu_count() or 1):
+            return "slow while the load was over the core count"
+        return None
 
     def check_routing(self):
         one, two, gone = (f"rn-check-{self.tag}-{n}" for n in ("one", "two", "gone"))
@@ -824,7 +849,7 @@ class Gate:
             self.expect("V2", history and history[-1] == shown_history([stored])[0] and history == shown_history(self.records(note_id)),
                         f"read back, the history is {history!r}, not its records with the route last")
 
-        self.status(note_id, {"status": "reopened"})
+        self.status(note_id, {"status": "reopened"}, self.context(driver="agent", agent=second))  # S6: the routed agent may
         reopened = {agent: [r for r in self.in_inbox(self.inbox(agent), note_id, "status") if r.get("status") == "reopened"]
                     for agent in (first, second)}
         self.expect("S5", (len(reopened[first]), len(reopened[second])) == (0, 1),
@@ -852,6 +877,48 @@ class Gate:
         self.expect("W5", len(self.records()) == before, "a route refused by W was stored")
         self.unregister(first)
         self.unregister(second)
+
+    def check_route_status(self):
+        """S6, R4 409: after a route only the routed agent, or the reviewer (no agent named), writes a status (0.4.0-draft.4)."""
+        first, second, third = (f"rn-check-{self.tag}-{n}" for n in ("was", "now", "next"))
+        for agent in (first, second, third):
+            self.register(agent)
+        filed = self.post(self.body(path=f"/rn-check-{self.tag}/route-status", **{"for": {"agent": first}}))
+        note_id = (filed.json() or {}).get("id") if isinstance(filed.json(), dict) else None
+        if not self.expect("A3", filed.status == 201 and note_id, f"a note for {first} got {filed.status}, not 201"):
+            return
+        inboxes = (self.inbox(first), self.inbox(second), self.inbox(third))
+
+        def written():
+            return len(self.records()), [len(self.lines(place)) for place in inboxes]
+
+        def refused(agent, why):
+            before = written()
+            reply = self.status(note_id, {"status": "reopened"}, self.context(driver="agent", agent=agent))
+            if self.expect("S6", reply.status == 409, f"{why}: a status from {agent} got {reply.status}, not 409"):
+                error = reply.json().get("error") if isinstance(reply.json(), dict) else None
+                self.expect("R", isinstance(error, dict) and isinstance(error.get("message"), str),
+                            f"{why}: the 409 isn't {{\"error\": {{\"message\"}}}}")
+            self.expect("S6", written() == before, f"{why}: a status from {agent}, which S6 refuses, wrote a record or an inbox line")
+
+        def taken(agent, status, why):
+            reply = self.status(note_id, {"status": status}, self.context(driver="agent", agent=agent))
+            last = self.records(note_id)[-1]
+            self.expect("S6", reply.status == 200 and last.get("record") == "status" and last.get("status") == status
+                        and last.get("agent") == agent and (agent is not None or "agent" not in last),
+                        f"{why}: a status {status} from {agent or 'the reviewer (no agent named)'} got {reply.status}, not 200 and stored")
+
+        for target, why in ((second, "after a route"), (third, "after a second route")):
+            reply = self.route(note_id, {"agent": target})
+            if not self.expect("R6", reply.status == 200, f"a route to {target} got {reply.status}, not 200"):
+                return
+            stale = first if target == second else second
+            refused(stale, why)
+            taken(target, "ack", why)
+            taken(None, "reopened", why)
+            refused(stale, f"{why}, once the routed agent and the reviewer wrote")
+        for agent in (first, second, third):
+            self.unregister(agent)
 
     def check_statuses(self, note_id, agent, missing, unrouted):
         if not note_id:
@@ -1043,13 +1110,13 @@ class Gate:
             with contextlib.suppress(OSError):
                 target.unlink()
         for note_id in self.filed:
-            self.client.send("POST", "/" + note_id, {"status": "wontfix", "reply": "conformance gate"}, self.context())
+            self.client.send("POST", "/" + note_id, {"status": "wontfix", "reply": "conformance gate"}, self.context(agent=None))  # S6
 
     def run_all(self):
         self.preflight()
         try:
             for check in (self.check_guard, self.check_routes, self.check_note, self.check_fields, self.check_ran, self.check_where, self.check_limits,
-                          self.check_snapshot, self.check_routing, self.check_owner, self.check_route, self.check_read, self.check_concurrent, self.check_off, self.check_files):
+                          self.check_snapshot, self.check_routing, self.check_owner, self.check_route, self.check_route_status, self.check_read, self.check_concurrent, self.check_off, self.check_files):
                 try:
                     check()
                 except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:

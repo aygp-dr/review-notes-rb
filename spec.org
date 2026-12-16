@@ -654,7 +654,11 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
   route only the routed agent, or the reviewer, writes a status (S6; R4 409).
   The app gets the derived identity through the implementation's API (I6).
   Image pins live in the data dir, so several workers share them (N9). A page
-  reports its flags in a =review-notes-flags= meta element (O11).
+  reports its flags in a =review-notes-flags= meta element (O11). The gate
+  checks S6 (=check_route_status=: a status from another agent after a route
+  is a 409 and writes nothing, the routed agent and the reviewer are taken,
+  and a second route moves the rule). It can't see I6, or N9's pins shared
+  across processes.
 - *0.4.0-draft.3* (2026-12-16): owner's review note. R1's =identity= may
   name the =operator=; O10 selects the worktree's agent by default, labelled
   with its branch, offers the operator next, and folds the rest away.

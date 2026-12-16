@@ -5,6 +5,7 @@ must fail on the rule it breaks; any other rule it fails must be listed in `also
 direct result of its fault.
 """
 import contextlib
+import html
 import http.server
 import json
 import re
@@ -15,14 +16,22 @@ BASE = "/api/feedback"
 SCRIPT = "/review-notes.js"
 LOOPBACK = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", re.I)
 STATUS = re.compile(r"^/api/feedback/(fb-[0-9a-f]{16})$")
+FLAGS = {"flags": {"checkout.v2": "on", "theme": "dark"}, "overridden": ["checkout.v2"]}
+BAD_FLAGS = {
+    "flags meta not JSON": "{flags: checkout.v2}",
+    "overrides a flag it doesn't have": json.dumps({"flags": {"theme": "dark"}, "overridden": ["checkout.v2"]}),
+    "a variant with a space": json.dumps({"flags": {"theme": "dark mode"}, "overridden": []}),
+    "flags meta without overridden": json.dumps({"flags": {"theme": "dark"}}),
+}
 
 
 class Host:
-    """A host app with the server installed: dev, with it on; prod, with nothing of it."""
+    """A host app with the server installed: dev, with it on; dev-off, installed and off; prod, with nothing of it."""
 
     def __init__(self, gate, mode, faults=()):
         self.gate, self.mode, self.faults = gate, mode, set(faults)
         self.notes, self.closed = set(), set()
+        self.asked = set()  # dev-off: (method, path) already answered, for the liars whose off answer goes stale
 
     def answer(self, method, path, headers, body):
         path = path.split("?", 1)[0]
@@ -35,15 +44,21 @@ class Host:
         return 404, "text/html", b"<p>not found</p>"
 
     def page(self):
-        tag = ""
-        if (self.mode == "dev" and "no tag" not in self.faults) or "tag in prod" in self.faults:
+        tag = meta = ""
+        if (self.mode == "dev" and "no tag" not in self.faults) or self.faults & {"tag in prod", "tag when off", "tag without routes"}:
             tag = f'<script src="{SCRIPT}" defer></script>'
         if "cdn tag" in self.faults:
             tag = f'<script src="https://cdn.example{SCRIPT}" defer></script>'
-        return 200, "text/html; charset=utf-8", f"<!doctype html><title>pets</title>{tag}<h1>Pets</h1>".encode()
+        if self.mode == "dev" and "no flags meta" not in self.faults:
+            content = next((BAD_FLAGS[fault] for fault in self.faults if fault in BAD_FLAGS), json.dumps(FLAGS))
+            meta = f'<meta name="review-notes-flags" content="{html.escape(content, quote=True)}">'
+            if "two flags metas" in self.faults:
+                meta += meta
+        return 200, "text/html; charset=utf-8", f"<!doctype html><head>{meta}<title>pets</title>{tag}</head><h1>Pets</h1>".encode()
 
     def overlay(self):
-        if (self.mode == "prod" and "overlay in prod" not in self.faults) or "no overlay" in self.faults:
+        if (self.mode == "prod" and "overlay in prod" not in self.faults) or "no overlay" in self.faults \
+                or (self.mode == "dev-off" and "tag when off" not in self.faults):
             return 404, "text/html", b"<p>not found</p>"
         body = self.gate.OVERLAY.read_bytes()
         if "stale overlay" in self.faults:
@@ -51,7 +66,25 @@ class Host:
         kind = "text/html" if "overlay as html" in self.faults else "text/javascript"
         return 200, kind, body
 
+    def off(self, method, path):
+        """E2 through the app's stack, as F1 asks it: each route twice."""
+        again = (method, path) in self.asked
+        self.asked.add((method, path))
+        if "on when off" in self.faults:
+            return None
+        if "frozen off answer" in self.faults and again:
+            return 500, "text/html", b"<p>can't modify frozen Array</p>"
+        if "a body the second time" in self.faults and again:
+            return 204, None, b"[]"
+        if "an off route with a body" in self.faults and method == "GET" and path == BASE:
+            return 200, "application/json", b'{"enabled": false}'
+        return 204, None, b""
+
     def routes(self, method, path, headers, body):
+        if self.mode == "dev-off":
+            answer = self.off(method, path)
+            if answer:
+                return answer
         if self.mode == "prod":
             if "off in prod" in self.faults:
                 return 204, None, b""
@@ -118,7 +151,8 @@ def handler_for(host):
             self.send_response(status)
             if kind:
                 self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(len(payload)))
+            if status != 204 or payload:  # a 204 has no Content-Length; a liar's body on one still goes out
+                self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
 
@@ -155,6 +189,17 @@ LIARS = [
     ("status refused", "dev", "D6", ""),
     ("no identity", "dev", "D7", ""),
     ("identity without a repo", "dev", "D7", ""),
+    ("flags meta not JSON", "dev", "D8", ""),
+    ("overrides a flag it doesn't have", "dev", "D8", ""),
+    ("a variant with a space", "dev", "D8", ""),
+    ("flags meta without overridden", "dev", "D8", ""),
+    ("two flags metas", "dev", "D8", ""),
+    ("frozen off answer", "dev-off", "F1", ""),
+    ("a body the second time", "dev-off", "F1", ""),
+    ("an off route with a body", "dev-off", "F1", ""),
+    ("on when off", "dev-off", "F1", ""),
+    ("tag when off", "dev-off", "F2", ""),
+    ("tag without routes", "dev-off", "F3", "F2"),
     ("off in prod", "prod", "X1", ""),
     ("on in prod", "prod", "X1", ""),
     ("partly mounted", "prod", "X1", ""),
@@ -169,12 +214,13 @@ def rules(failures):
 
 def run(gate):
     problems = []
-    for mode in ("dev", "prod"):
-        host = Host(gate, mode)
+    honest = [(mode, ()) for mode in gate.MODES] + [("dev", ("no flags meta",))]  # D8: absent passes
+    for mode, options in honest:
+        host = Host(gate, mode, options)
         with serving(host) as url:
             failures = gate.HostGate(url, mode).run_all()
         if failures:
-            problems.append(f"honest {mode} host failed: {failures}")
+            problems.append(f"honest {mode} host {' '.join(options)} failed: {failures}")
         if host.notes != host.closed:
             problems.append(f"G4: the gate left {len(host.notes - host.closed)} of its notes open")
     for fault, mode, rule, also in LIARS:
@@ -200,5 +246,6 @@ def run(gate):
         pass
     for line in problems:
         print(line)
-    print(f"self-test: {'FAIL' if problems else 'calibrated'}, honest host in 2 modes, {len(LIARS)} liars")
+    print(f"self-test: {'FAIL' if problems else 'calibrated'}, honest host in {len(gate.MODES)} modes "
+          f"({', '.join(gate.MODES)}; dev also without a flags meta), {len(LIARS)} liars")
     return 1 if problems else 0
