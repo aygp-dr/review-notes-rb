@@ -1,0 +1,98 @@
+{
+  "spec": "0.3.0",
+  "draft": "0.3.0-draft.1",
+  "base": "/api/feedback",
+  "caps": {
+    "text": 4000,
+    "reply": 2000,
+    "selector": 512,
+    "path": 512,
+    "snapshot": 16384,
+    "strokes": 200,
+    "points": 5000,
+    "flags": 64,
+    "params": 4,
+    "image_bytes": 1000000,
+    "body_bytes": 2800000,
+    "status_bytes": 32768
+  },
+  "pins": 32, "review": "0.1.0", "read_limit": 50, "automation": ["playwright", "bombadil", "automation"], "captures": ["trace", "latest", "now", "none"],
+  "kinds": [
+    "bug",
+    "feature"
+  ],
+  "targets": [
+    "dom",
+    "pixmap"
+  ],
+  "statuses": {
+    "sent": [
+      "ack",
+      "needs-info",
+      "fixed",
+      "wontfix",
+      "reopened"
+    ],
+    "waiting_on_agent": [
+      "open",
+      "ack",
+      "reopened"
+    ],
+    "waiting_on_reviewer": [
+      "needs-info"
+    ],
+    "closed": [
+      "fixed",
+      "wontfix"
+    ]
+  },
+  "patterns": {
+    "id": "^fb-[0-9a-f]{16}$",
+    "agent": "^[a-z0-9-]{1,48}$",
+    "feature": "^[A-Za-z0-9._-]{1,64}$",
+    "flag": "^[A-Za-z0-9._-]{1,64}$",
+    "sha": "^[0-9a-f]{7,40}$",
+    "trace_id": "^(?!0{32})[0-9a-f]{32}$"
+  },
+  "problems": [
+    "host",
+    "origin",
+    "content-type",
+    "too-large",
+    "json",
+    "invalid",
+    "not-found",
+    "method"
+  ],
+  "span": {
+    "required": [
+      "trace_id",
+      "span_id",
+      "name",
+      "kind",
+      "start_time_unix_nano",
+      "end_time_unix_nano",
+      "status",
+      "resource",
+      "attributes"
+    ],
+    "optional": [
+      "parent_span_id",
+      "events"
+    ],
+    "kind": "server",
+    "status_codes": [
+      "OK",
+      "ERROR",
+      "UNSET"
+    ],
+    "names": {
+      "note": "review.feedback",
+      "status": "review.feedback.status",
+      "capture": "review.feedback.capture",
+      "claim": "review.feedback.claim",
+      "read": "review.feedback.read"
+    },
+    "note": "spec.org, section T. The two times are integers, unix nanoseconds. resource is {\"service.name\": ...}. parent_span_id and events are absent, never null, when there are none."
+  }
+}

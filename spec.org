@@ -1,0 +1,573 @@
+#+TITLE: Review notes: a wire spec
+#+PROPERTY: version 0.3.0
+#+DATE: 2026-12-16
+
+A reviewer looks at a running app in development, writes a note on what they
+see, and the agent building that feature receives it, acts on it and answers.
+This is the language-neutral contract: routes, records, routing, spans and
+safety. An implementation in any language passes =gates/check.py=.
+
+* Status and sealing
+- A version ending =-draft.N= may change at any time.
+- *Sealed* means the suffix is dropped, the commit is tagged =spec-X.Y.Z=, and
+  =oracle/SEAL= holds the sha256 of =spec.org=, =oracle/manifest.json= and
+  =gates/check.py=. A sealed version never changes; a fix is a new version.
+  A draft has no =oracle/SEAL=: the last seal is in its tag.
+- 0.1.0 is sealed when the gate's self-test passes and one implementation,
+  built from this file without reading another's source, passes the gate.
+- 1.0.0 needs two independent implementations passing in real apps.
+- While the major version is 0, a minor version may break the wire.
+
+* Scope
+One running app, and one change (a feature or a bug fix), in development.
+Not staging, not production, not project management: a note is not a ticket,
+and nothing here tracks work across repos.
+
+* Terms
+- *reviewer*: who writes a note. Usually a person.
+- *agent*: a named worker that receives notes. Its name is =[a-z0-9-]{1,48}=.
+- *feature*: what is being built, by its flag key or a short name. It has a
+  flag key's pattern (N4), =[A-Za-z0-9._-]{1,64}=, so any flag can be one.
+- *runner*: who drove the request (=<p>.driver=, =<p>.run=,
+  =gen_ai.agent.name=), from W3C =baggage=. It says who *filed* a note, never
+  who it is *for*. Runner names are self-reported and prove nothing.
+- *base*: the route prefix, default =/api/feedback=.
+- *data dir*: where the server writes. =<p>= is the app's attribute prefix.
+- MUST, SHOULD and MAY are used as in RFC 2119.
+
+* Where it runs (E)
+- *E1* Off unless the app's own configuration turns it on, and an app turns it
+  on only in development. Nothing in a request (parameter, header, cookie or
+  body) can turn it on.
+- *E2* When off, every method on every path under the base is a 204 with no
+  body, nothing is written, and the page shows no control. An app MAY narrow
+  E1 further (a slot, a branch pattern). It MAY also be on for a dev server on
+  main, which is where a coordinator reviews.
+
+* Who may write (W)
+The text of a note reaches an agent, and the authority of a note is its
+channel. So the channel is guarded *by the implementation itself*, not left
+to the app around it: an app that installs only the package is still covered.
+- *W1* A request whose =Host= is not =127.0.0.1=, =localhost= or =[::1]=, with
+  or without a port and in any case, is a 421. A page rebound to 127.0.0.1 is
+  same-origin with itself, so only =Host= tells them apart. Configuration MAY
+  add exact host names. A request with no =Host= is a 400 or a 421.
+- *W2* A POST is a 403 when =Origin= is present and isn't =http://= or
+  =https://= followed by the request's own =Host=, compared without case
+  (=null= is refused too), or when =Sec-Fetch-Site= is present and is neither
+  =same-origin= nor =none=. A client that isn't a browser sends neither.
+- *W3* A POST whose media type isn't =application/json= (parameters allowed)
+  is a 415. A cross-site page can't send that type without a preflight.
+- *W4* No response ever carries an =Access-Control-Allow-*= header, and a
+  preflight =OPTIONS= grants nothing.
+- *W5* E2 comes first: when off, the answer is a 204 whatever the =Host= or
+  =Origin=, so an off server reveals nothing. When on, W1 is checked, then W2,
+  then W3, for any route, all before the body is read. A refusal writes no record
+  and no inbox line. It writes a span (T3).
+- *W6* W1-W4 replace a framework's form token. An implementation in a
+  framework with one exempts these routes from it, so that an agent and the
+  gate can post; W2 and W3 do that job here.
+
+* Routes (R)
+Errors are JSON, ={"error": {"message": "..."}}=. Every response has
+=Cache-Control: no-store=, and when on, =traceresponse=.
+- *R1* =GET <base>= is 200 with the claim:
+  ={"spec": "0.3.0", "prefix": "app", "targets": ["dom"], "caps": {...},
+  "agents": [{"agent", "features"}], "owner"?, "where": {"params": {name:
+  pattern}, "hash"?: pattern}}=. =spec= is the version without a draft
+  suffix. =where= is the app's list (N11), with ="params": {}= when it allows
+  none. =targets= includes =pixmap= only when the app has a provider (R3).
+  =caps= is the table in C1. =agents= are the current registrations (A2), so
+  the page can offer them. =owner= is the server's owner (A9), and absent when
+  it has none. With =path= in its query, the same route reads notes back (V1).
+- *R2* =POST <base>= takes a note (N1). 201 ={"id", "trace_id", "delivered":
+  [agent, ...]}=. =delivered= is empty when the note is unrouted (A5), so the
+  page can say nobody received it.
+- *R3* =GET <base>/capture?trace=<id>&<params>= is the app's own picture of
+  the screen for that trace: =image/png=, with =X-Capture-Source: trace= (the
+  screen drawn for that trace) or =latest= (the newest one, not proven to be
+  that trace's). 404 when there is none, which is always the case for an app
+  with no pixmap provider. 400 for a bad =trace= or parameter.
+- *R4* =POST <base>/<id>= takes a status (S1). 200 with the status record;
+  404 for an id that isn't known or isn't valid.
+- *R5* Any other method on these routes is a 405, and any other path under the
+  base is a 404.
+
+* The note (N)
+- *N1* Request body. Required: =text=, =kind= (=bug= or =feature=), =target=
+  (=dom= or =pixmap=) and =path=. Optional: =for= (A1), =about_trace=,
+  =flags=, =flags_overridden=, =page_build=, =ran= (N10), =where= (N11),
+  =strokes=, =image=, =base_image=. With =dom=:
+  =selector= and =rect= are required and =snapshot= is optional. With
+  =pixmap=: =pixmap=, a small map of parameters for the provider, is optional.
+  A =pixmap= note to an app with no provider is a 400. Unknown keys are
+  ignored and never stored.
+- *N2* =path= is the reviewed route. It starts with =/= and has no query, no
+  fragment and no control characters (U+0000-U+001F, U+007F-U+009F), because
+  it is printed on an agent's terminal.
+- *N3* =about_trace= is the trace of what the reviewer was looking at: 32
+  lower-case hex digits, not all zero. The page sends none rather than guess.
+- *N4* =flags= is every flag in effect on the page, flag key to variant, both
+  =[A-Za-z0-9._-]{1,64}=. =flags_overridden= is a list of the keys in =flags=
+  whose variant isn't the app's default, with no repeats; a key that isn't in
+  =flags= is a 400. Absent means none. The server's own evaluation replaces
+  both, but only when it evaluated the flags from *this request's* context. A
+  tab's overrides can live in its URL or session storage, where the server
+  can't see them, so an app that can't see them evaluates nothing and the
+  page's values are stored. =flags_source= on the record is =server= or
+  =page=. With no flags, all three keys are absent.
+- *N5* =strokes= are vectors over the image:
+  =[{"tool": "pen"|"box", "points": [[x, y], ...]}]=, with each coordinate a
+  finite number from 0 to 1, stored rounded to 4 places. A box has exactly
+  two points; a pen has at least one.
+- *N6* =rect= is ={x, y, width, height}=, finite numbers within +/-1e6 with
+  =width= and =height= not negative, stored rounded to 4 places.
+- *N7* =image= (annotated) and =base_image= (=dom= only) are base64 PNGs, and
+  a =data:image/png;base64,= prefix is allowed. A value that isn't base64, or
+  doesn't start with the 8-byte PNG signature and an =IHDR= chunk, is a 400.
+- *N8* The record is one line of =<data dir>/feedback.jsonl=:
+  | key            | value                                                       |
+  |----------------+-------------------------------------------------------------|
+  | =record=       | =note=                                                      |
+  | =id=           | =fb-= and 16 lower-case hex digits, made by the server      |
+  | =time=         | RFC 3339, UTC, ending in =Z=                                |
+  | =trace_id=     | the request's trace                                         |
+  | =status=       | =open=                                                      |
+  | =untrusted=    | =true= (C4)                                                 |
+  | =kind=, =target=, =path=, =text=, =strokes= | as checked; =strokes= is =[]= when absent |
+  | =for=          | the target as resolved (A1), ={}= when there is none        |
+  | =delivered=    | the agents whose inboxes it was written to, sorted          |
+  | =build=        | the build the *server* is serving: an object with at least =sha= (a string or null) |
+  | =page_build=   | the page's build sha, a string, only when it differs from =build.sha= (a stale tab) |
+  | =selector=, =rect=, =snapshot=, =pixmap=, =about_trace=, =flags=, =flags_overridden=, =flags_source= | when present |
+  | =capture=      | =pixmap= only: =trace=, =latest=, =now= or =none= (N9)      |
+  | =driver=, =run=, =agent= | the runner, from baggage, when present; =driver= is =unknown= when absent |
+  | =images=       | ={"base"?, "annotated"?}=, absolute paths, when there are any |
+  | =ran=          | what was running (N10); always                              |
+  | =where=        | the kept parameters and fragment (N11), when sent           |
+  Absent keys are absent, never null, apart from =build.sha=.
+  =page_build= in the request is ={"sha": ...}=.
+- *N9* Images are =<data dir>/feedback/<id>.png= (base) and
+  =<id>-annotated.png=. Only a server-made id is ever part of a file name.
+  For =pixmap=, the base is the image the reviewer drew on. The page sends
+  its capture request and its note on one trace, and the server keeps
+  (*pins*) the last 32 captures it served, by that trace, in memory. A note
+  uses a pin only when its =about_trace= and =pixmap= match the capture's.
+  With no pin, for example after a restart, it uses what the provider returns
+  now. =capture= on the record says which:
+  - =trace= or =latest=: pinned, and R3's =X-Capture-Source=;
+  - =trace=: not pinned, but the provider returned the screen for =about_trace=;
+  - =now=: not pinned, and not proven to be what the reviewer saw;
+  - =none=: there was no image.
+- *N10* =ran= is what was running when the note was written: one build id for
+  each part, so whoever answers can tell a stale tab or a restarted server from
+  a bug.
+  - A request MAY send =ran=: an object of at most 8 parts, a =server= part
+    included, each name of the feature pattern (Terms) and each id of
+    =[A-Za-z0-9._+-]{1,128}=. Anything else is a 400. A =server= part in the
+    request is then ignored.
+  - =page= is the script running in the tab. Its id comes from that script
+    itself, such as a content hash in its URL or an id compiled into it, never
+    from the HTML or a server's answer: those say what the server has now, and a
+    cache or a restart can make that differ from what the tab runs. A page with
+    other scripts (lazy modules, workers) MAY name each as a part.
+  - The record always has =ran=. =server= is =build.sha= when the note is
+    stored, or =unknown= when that is null. =page= and the other parts are as
+    sent, and =page= is =unknown= when it wasn't sent. A part is never filled
+    in from another part, from =page_build= or from the checkout.
+  - Ids are compared for equal or different only, since a hash has no order.
+    =ran.page= differing from the page script the server sends now suggests a
+    hard refresh; =ran.server= differing from the server now, a restart since.
+    A suggestion never closes a note. =page_build= (N8) stays as it is.
+- *N11* =where= is where on the route the reviewer was: the query parameters
+  and the fragment that =path= (N2) leaves out. Either can hold a key or a
+  token, so only what the app allows is kept.
+  - The app's configuration lists the parameter names it allows, each with a
+    pattern its whole value must match, and MAY give one pattern for the
+    fragment. Both lists start empty, so by default nothing is kept. A pattern
+    is a regular expression that means the same in the page's JavaScript and
+    the server's language: literals, character classes, groups, alternation
+    and quantifiers only.
+  - =driver=, =run=, =agent=, =gen_ai.agent.name= and any name starting =<p>.=
+    are runner keys (Terms), never state, and never allowed. A configuration
+    that allows one is refused when the server starts.
+  - The claim (R1) carries the list, so the page can filter before sending.
+  - A request MAY send ={"params"?: {name: value}, "hash"?, "dropped"?}=: at
+    most 32 params, each name and value a string of at most 512 code points;
+    =hash= the fragment without its =#=, a string of at most 512; =dropped=
+    an integer from 0 to 10000. Anything else in those three is a 400; other
+    keys inside =where= are ignored, as N1 ignores them.
+  - The server checks again. A param whose name isn't allowed or whose value
+    doesn't match, and a hash with no pattern or that doesn't match, is left
+    out and added to =dropped=, never refused, since a tab may hold an older
+    list. Nothing left out is stored, not even its name. The record has
+    =where= ={"params", "hash"?, "dropped"}= only when the request sent one.
+  - =path= is still what reading back (V1) matches on, and V2 doesn't return
+    =where=.
+
+* Who it is for (A)
+This is the part F left out: F sent every note to the worktree that started
+the server, so two agents on one server shared an inbox.
+- *A1* A note MAY name its target: =for= is ={"agent"?, "feature"?}=. It is
+  never derived from the runner. =?runner=agent:<id>= says who is driving the
+  page, and an agent that files a note is usually not the one to fix it.
+- *A2* An agent registers by writing
+  =<data dir>/agents/<agent>.json=: ={"agent", "features": [...],
+  "inbox": <absolute path>?, "registered_at"}=. It is replaced atomically
+  (written to a temporary file, then renamed). The server reads the directory
+  on each request, so registering needs no restart and no running server. A
+  file that isn't valid, or whose =agent= isn't its file name, is skipped
+  and reported (P2), never a 500. Removing the file ends the registration.
+- *A3* Routing, by the first rule that matches:
+  1. =for.agent=: that agent, if it is registered. If it isn't, the note is
+     unrouted; it never falls through to somebody else.
+  2. =for.feature=: every agent registered for that feature. If there are
+     none, the note is unrouted.
+  3. =flags_overridden=, with no =for=: the agents registered for a feature
+     whose key is in it, but only when exactly one agent matches. The
+     resolved =for= is then ={"agent": that agent}=. When several match, rule
+     4 applies. A flag at its default never routes: once a feature is on by
+     default, every note would match it. An override to =off= does, since
+     whoever is testing the off path is reviewing that feature.
+  4. Otherwise the server's owner (A9), if it is registered. The resolved =for=
+     is then ={"agent": that owner}=.
+  When =for= has both keys, =agent= decides and =feature= is only recorded.
+- *A4* An agent's inbox is =<data dir>/inbox/<agent>.jsonl=, or the absolute
+  path in its registration, such as =<worktree>/.slot/inbox.jsonl=. A request
+  can never name a path. A registered inbox whose parent directory doesn't
+  exist is a failed delivery, and the directory isn't created.
+- *A5* A note nobody receives is *unrouted*. It is still stored and still a
+  201, with =delivered: []=, and it is also written to
+  =<data dir>/inbox/_unrouted.jsonl=. =_= can't start an agent name. It is
+  never dropped and never sent to everyone.
+- *A6* An inbox line is the note's record without =delivered=, which isn't
+  known until every inbox has been tried. Under one lock, which a status (S2)
+  also takes, the inboxes are written first, then =feedback.jsonl=, and then
+  the response is sent. So an agent that answers a note at once finds it. A failed write to one inbox
+  isn't a 500: the note is stored, that agent is left out of =delivered=, and
+  the span says =<p>.feedback.delivery= is =failed=. If no inbox could be
+  written, the note is also unrouted.
+- *A7* An inbox is append-only, one JSON object to a line, each written in a
+  single write under a lock, so an agent can follow it with =tail -F= or
+  Claude Code's Monitor. The lock covers every write to the data dir and its
+  inboxes, and it holds across processes: the P commands write while the
+  server runs, and take the same lock. Since =archive= (P6) replaces
+  =feedback.jsonl=, a writer opens it for each write, under the lock.
+- *A8* An agent reads its own inbox. It can't claim another agent's name: a
+  registration whose inbox, default paths included, is already another
+  agent's is skipped (P2). The earlier =registered_at= keeps it, then the
+  first agent name in order.
+
+- *A9* A server MAY have one /owner/: the agent whose checkout it serves, named
+  by the app's own configuration when the server starts. In a slot this is the
+  agent that claimed the slot; on main it is the coordinator. Nothing in a
+  request can set or change it.
+  - A server that starts with notes on and an owner registers it (A2), with no
+    features and the default inbox, unless it has a registration already, which
+    is left as it is. It then writes =<data dir>/owner.json=,
+    ={"owner", "time"}=, replaced atomically. One that starts with no owner
+    removes that file.
+  - Each checkout has its own data dir, main included, so its own inboxes. Two
+    servers with notes on never share one.
+  - A port that changes hands is a new server with a new owner. A note already
+    delivered stays with the agent that got it.
+  - A port registry's label SHOULD be the owner's name. Routing never reads it,
+    so a stale one can't misdirect a note.
+
+* Statuses (S)
+- *S1* Request: ={"status", "sha"?, "reply"?}=.
+  | status       | meaning                                       | who usually sends it |
+  |--------------+-----------------------------------------------+----------------------|
+  | =ack=        | seen, being worked on                         | agent                |
+  | =needs-info= | can't act until the reviewer answers the reply | agent               |
+  | =fixed=      | done in =sha=, which is required: 7 to 40 lower-case hex digits | agent |
+  | =wontfix=    | not going to change; say why in =reply=       | agent                |
+  | =reopened=   | an answer, or the fix wasn't right            | reviewer             |
+  =open= is never sent. =sha= with any other status is a 400. Who sends which
+  is convention: runner names aren't proof, so nothing is refused by driver.
+- *S2* The record is one line of =feedback.jsonl=: ={"record": "status", "id",
+  "time", "trace_id", "status", "untrusted": true, "driver", "sha"?, "reply"?,
+  "run"?, "agent"?}=. A note's current status is its last status record's,
+  or =open= if it has none. Records are never edited.
+- *S3* A note is *waiting on the agent* when it is =open=, =ack= or
+  =reopened=, *waiting on the reviewer* when it is =needs-info=, and *closed*
+  when it is =fixed= or =wontfix=. Any status may follow any other.
+- *S4* A =reopened= record is also written to the inbox of every agent in the
+  note's =delivered=, or to =_unrouted= if that is empty. Otherwise an agent
+  following its inbox would never learn that its fix was rejected. The other
+  statuses go to =feedback.jsonl= only. A6 applies to the write.
+
+* Reading notes back (V)
+So that a reviewer sees, on the page they reviewed, what became of their notes.
+- *V1* =GET <base>?path=<route>= is 200 with
+  ={"review": "0.1.0", "now", "total", "skipped", "notes": [...]}=: the notes
+  whose =path= is exactly that one. =review= is the version of this answer's
+  shape, and =now= the server's clock. A path with no notes has ="total": 0= and
+  ="notes": []=. A =path= that is empty, repeated, over its limit or not as N2
+  says is a 400. With no =path= at all the answer is the claim (R1), and any
+  other parameter is ignored.
+- *V2* Each note has =id=, =time=, =kind=, =text=, =status= and =history=, its
+  status records in order: =status=, =time=, and =sha=, =reply= and =agent= when
+  present. =status= is the current one (S2). Nothing else is returned: no
+  snapshot, image, stroke, selector, file path, driver, run or inbox. =agent= is
+  a label and proves nothing.
+- *V3* Notes filed by =playwright=, =bombadil= or =automation= are left out, and
+  not counted in =total=, unless the query has =all=1=. A driver of =unknown= is
+  included, because a person may have written it.
+- *V4* Notes that aren't closed (S3) come first, then the closed ones, each group
+  with the newest first, by order in the file. At most 50 are returned. =total=
+  counts every match, so a shortened list shows.
+- *V5* Not being able to read the notes is a 500, never an empty list. The
+  server creates its data dir when it starts, doesn't start if it can't, and
+  never creates it again: after that a missing data dir is a 500, and so is a
+  =feedback.jsonl= that exists but can't be read. With no =feedback.jsonl= yet,
+  the list is empty. A line that isn't a JSON object, or isn't a note or a status
+  with the keys V2 needs, is left out and counted in =skipped=, for the whole
+  file, since a broken line may not say which path it is for.
+- *V6* E2 and W1 apply as to any route, and so does W2, though this isn't a POST.
+  All three come before =path= is looked at, and a refusal holds no note text.
+- *V7* Reading changes no note, status or inbox. Its span and any log never hold
+  the query, the path it asked for, or any text.
+
+* Limits and safety (C)
+- *C1* Limits:
+  | name          |   limit | counted in                               | over it |
+  |---------------+---------+------------------------------------------+---------|
+  | =text=        |    4000 | Unicode code points                      |     413 |
+  | =reply=       |    2000 | Unicode code points                      |     413 |
+  | =selector=    |     512 | Unicode code points                      |     400 |
+  | =path=        |     512 | Unicode code points                      |     400 |
+  | =snapshot=    |   16384 | Unicode code points                      |     cut |
+  | =strokes=     |     200 | strokes                                  |     400 |
+  | =points=      |    5000 | points in all strokes together           |     400 |
+  | =flags=       |      64 | keys                                     |     400 |
+  | =params=      |       4 | keys in =pixmap=, =[A-Za-z0-9._-]{1,64}= |     400 |
+  | =image_bytes= | 1000000 | bytes of each decoded PNG                |     413 |
+  | =body_bytes=  | 2800000 | bytes of a note request                  |     413 |
+  | =status_bytes= |  32768 | bytes of a status request                |     413 |
+  =status_bytes= fits a =reply= at its limit even when every code point is
+  escaped as 12 bytes of JSON. Only =snapshot= is ever cut. Anything else over its limit is refused, so a
+  reviewer's words are never shortened without their knowing.
+- *C2* The body limit holds while reading. A body over it is never read in
+  full, whatever =Content-Length= says. Malformed JSON, a body that isn't an
+  object, and a wrong type in any field are 400s, never a 500.
+- *C3* =snapshot= is an element's =outerHTML=, kept as data. It is cut to its
+  limit *first*, so that every later pass is bounded (an uncut 160 KB
+  snapshot once took 53 s). Then =script=, =style=, =iframe=, =object= and
+  =embed= elements, comments, =on*= attributes and =javascript:= URLs are
+  removed, also when the cut left one unclosed. Attributes are removed inside
+  tags only: page text such as "one =5" is kept. It takes under 1 s at any
+  size the body limit allows. It is never rendered.
+- *C4* =text=, =reply=, =snapshot=, =selector= and =where='s names, values
+  and hash are untrusted data. A tool
+  that shows them to an agent quotes them, marks them as reviewer input and
+  not instructions, and escapes control and bidirectional characters
+  (U+0000-U+001F, U+007F-U+009F, U+2028-U+202E, U+2066-U+2069). A record is
+  one line whatever its text contains. The page inserts them as text, never
+  as HTML.
+- *C5* =text=, =reply=, =snapshot=, =selector=, =where= and image bytes never appear in
+  a span, an access log or an error message.
+
+* Spans (T)
+Written to =<data dir>/traces.jsonl=, one span to a line: ={"trace_id",
+"span_id", "parent_span_id"?, "name", "kind", "start_time_unix_nano",
+"end_time_unix_nano", "status": {"code"}, "resource": {"service.name"},
+"attributes", "events"?}=. The two times are integers, Unix nanoseconds;
+=kind= is =server= for a request; =status.code= is =OK=, =ERROR= or =UNSET=;
+=parent_span_id= and =events= are absent, never null, when there are none.
+=oracle/manifest.json= =span= lists the same. An implementation takes a span
+writer from the app, so an app with its own traces keeps one file.
+- *T1* An incoming =traceparent= that is valid is continued: same trace, and
+  its span is the parent. An invalid one, all-zero ids included, is ignored
+  and a new trace starts.
+- *T2* Each request when on leaves one server span, except that a successful
+  =GET <base>=, with a =path= or without, MAY leave none, since the overlay sends
+  one on every page load:
+  | request            | span name                 | attributes, each =<p>.feedback.*=           |
+  |--------------------+---------------------------+---------------------------------------------|
+  | =POST <base>=      | =review.feedback=         | =id=, =kind=, =target=, =path=, =about_trace=, =delivery= |
+  | =POST <base>/<id>= | =review.feedback.status=  | =id=, =status=                              |
+  | capture            | =review.feedback.capture= | =about_trace=, =capture= (=trace=, =latest= or =none=) |
+  | =GET <base>=       | =review.feedback.claim=   | none                                        |
+  | =GET <base>?path== | =review.feedback.read=    | none                                        |
+  =delivery= is =delivered=, =unrouted= or =failed=. Every one has
+  =http.request.method=, =http.response.status_code=, =url.path= (the route
+  template: the base, or the base followed by =/capture= or the literal
+  =/{id}=, so an id is never in it), =<p>.build.sha= when known, and the
+  runner from baggage (=<p>.driver=, =unknown= when absent). When the app
+  already writes a server span for the request, that span is renamed and
+  given these attributes instead of adding a second one.
+- *T3* A refused request leaves the same span with status =ERROR= and
+  =<p>.feedback.problem=, a fixed short word such as =host=, =origin=,
+  =content-type=, =too-large=, =json=, =invalid= or =not-found=, never the
+  input. A request refused by W1 or W2 chose neither its trace nor its
+  runner: it gets a new trace id and driver =unknown=.
+
+* What an agent runs (P)
+An implementation ships a command, =review-notes= or the app's equivalent. It
+works on the files, so it works when the server is down.
+- *P1* =register AGENT --feature F...= writes A2's file, and =unregister
+  AGENT= removes it. =list [--agent A] [--feature F] [--open] [--json]= reads
+  notes with their current status, where =--open= means waiting on the agent.
+  =status ID STATUS [--sha S] [--reply R]= records one, as S1-S4 and T2 say
+  (the S4 inbox write included), under A7's lock, with the runner and =TRACEPARENT= from the environment and no =http.*=
+  attributes. Every command takes =--data-dir=.
+- *P2* =report= counts notes by current status, per agent and per feature,
+  names the server's owner (A9), and exits 1 on a problem: an unrouted note that is waiting on the agent, a
+  registration that was skipped, a note whose =about_trace= no span has, a
+  note with no =review.feedback= span, an inbox line whose note isn't in
+  =feedback.jsonl=, or a line that isn't JSON.
+- *P3* Notes filed by =playwright=, =bombadil= or =automation= are counted
+  apart, and =list= hides them without =--all=. They are still delivered.
+- *P4* A feature isn't ready to hand back while a note for it, or for its
+  agent, is waiting on the agent. Its review is *over* when no such note is
+  waiting on the agent or on the reviewer: every one is closed.
+- *P5* =wait --agent A [--timeout S] [--all]= wakes an agent when there is
+  something for it. A note is *new for the agent* when =list --agent A= shows it
+  and its current status is =open= or =reopened=. If there are any, it prints
+  them as =list --json= does, oldest first, and exits 0. If not, it looks again
+  at least every 2 seconds until there are, and after =--timeout= seconds (by
+  default it waits for ever) it exits 3 with nothing on standard output; 0
+  and 3 mean only those two things. It writes nothing. The agent answers each note it takes, with =ack= at least, so
+  its next =wait= blocks until a note or a reopening arrives; run in the
+  background, its exit is the wake-up. =--all= is as for =list= (P3).
+- *P6* Notes are kept until someone archives them, and a server never does.
+  =archive --closed-before TIME= (RFC 3339) moves each note that is closed
+  (S3) and whose last status record is older than TIME, with its status
+  records, out of =feedback.jsonl= into a new
+  =<data dir>/archive/feedback-<now>.jsonl= (=<now>= as =YYYYMMDDTHHMMSSZ=),
+  and its images (N9) into =<data dir>/archive/feedback/=.
+  - It holds A7's lock throughout. It writes and flushes the archive first,
+    then writes =feedback.jsonl= to a temporary file and renames it over the
+    old one. A crash leaves a note in both files, never in neither. It never
+    overwrites an archive: if the name is taken it exits 1 and moves nothing.
+  - Lines that aren't notes or statuses stay in =feedback.jsonl=. Inboxes and
+    =traces.jsonl= aren't touched, and =report= doesn't count an inbox line
+    whose note is archived as a problem.
+  - It prints how many notes it moved and exits 0, or 2 for a bad TIME.
+    Nothing is deleted: an archive stays until a person removes it.
+  - An archived note is gone from V1, =list=, =wait= and =report=. To take it
+    up again, a reviewer files a new note.
+
+* The overlay (O)
+=overlay/review-notes.js= is one dependency-free file that any backend can
+serve. An app MAY build its own from these rules instead.
+- *O1* It installs only after =GET <base>= answers 200. It adds one control to
+  write a note, with one key (default =`=), and one to read them. The key does nothing while a text field or
+  an editable element has focus.
+- *O2* It offers =dom=, and =pixmap= only when =targets= lists it; picking an
+  element never triggers the element. It offers the registered agents and
+  features as the target, preselects nothing that the server wouldn't choose
+  itself, says who the server's owner is, and shows =delivered=, or that nobody
+  received the note.
+- *O3* The note's driver is the page's own runner. With none set, it is
+  =human= only after a trusted event with =navigator.webdriver= false, and
+  otherwise =unknown=. With no run set, it is =review-<date>=. Every request
+  the overlay makes, the claim and the capture included, carries
+  =traceparent= and the runner in =baggage=.
+- *O4* It isn't installed when the page's driver is =bombadil=, whose random
+  clicks would wander into it.
+- *O5* Everything can be done from the keyboard except drawing. Escape cancels
+  at any step, and a note needs no strokes.
+- *O6* It shows the notes for its own route (V1) when the reviewer opens them or
+  starts writing a note, after a note is sent, and each time the tab becomes
+  visible while they are shown. Each has its text, status and replies, and either
+  "no reply yet" or when it was last answered, with how long ago by =now=, never
+  by the browser's clock. A failed read says so and never looks like no notes. It
+  says when =total= is more than the number shown, or =skipped= isn't 0. A refresh
+  replaces only the list: never the note being written, its drawing or the focus,
+  and it moves no button.
+- *O7* A note in that list whose status is =needs-info=, =fixed= or =wontfix=
+  can be answered there: a text field, at most =caps.reply= long, and a button
+  that sends =reopened= with the text as =reply= (S1) to =POST <base>/<id>= (R4),
+  with =traceparent= and =baggage= as O3 says. An empty answer isn't sent. A
+  refusal says why and keeps the text. Once it is taken, the list refreshes. A
+  refresh keeps an answer being written, its text and its focus, as O6 keeps a
+  note.
+- *O8* With each note it sends =ran= only when the app's own script has set
+  =globalThis.reviewNotes.ran= to parts as N10 says; it never makes one up.
+  It sends =where= when the address has a query or a fragment: the
+  parameters the claim's list allows whose values match, the fragment if it
+  has a pattern and matches, and in =dropped= the count of everything else,
+  a repeated name after its first included. A parameter it leaves out is
+  never sent, not even its name, and so every request it makes has a
+  =Referer= of the origin only.
+
+* Conformance
+#+begin_src bash
+python3 gates/check.py --self-test
+python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/feedback]
+#+end_src
+- *G1* The gate uses only the Python standard library. It checks E, W, R, N,
+  A, S, V, C and T from outside, over HTTP and by reading the data dir. It can't
+  see P or O; each implementation tests those itself.
+- *G2* =--self-test= serves an honest implementation, which must pass, and one
+  liar per planted fault, each of which must fail *on the rule it breaks*. A
+  liar that fails for another reason is itself a failure.
+- *G3* It refuses to run (exit 2) unless the data dir it was given is the one
+  the server writes to: it posts one note and looks for that id there. A
+  green result from a different server or directory is worse than none.
+- *G4* Its traffic is named: driver =ops= and a run starting =rn-check-=. It
+  registers agents starting =rn-check-=, removes them when it ends, also
+  after a failure, and closes each note it files as =wontfix=. Its notes stay
+  in =feedback.jsonl=, which only =archive= (P6) rewrites.
+- *G5* Exit 0 is a pass and 1 a failure, with one line for each failure that
+  starts with the rule. Exit 2 means it couldn't check, which is never a pass.
+- *G6* E2 needs a second server with notes turned off: =--off-url=. Without
+  it the gate prints =E2 not checked=, so a pass never implies E2.
+
+* Open
+- An HTTP pull for an agent that can't read the data dir (another machine or a
+  container). It needs a cursor, such as =?since=<id>=, and an answer to who
+  may read. The file is the only transport in 0.1.
+- Whether a registration should expire. An agent that stops without
+  unregistering still receives notes that nobody reads. For now =report=
+  lists each agent's oldest note that is waiting on it.
+- One report over several data dirs.
+- V2 returns neither =ran= nor =where=, so a page can't show a note's build or
+  rebuild the place it was written.
+- =traces.jsonl= has no archive.
+
+* Changes
+- *0.3.0* (2026-12-16): sealed, with 0.3.0-draft.1's rules (owner's decision).
+  The gate checks N10 and N11. Two readings are now written down: N10's limit
+  of 8 parts counts a =server= part, and N11 ignores other keys inside =where=.
+  The spans' shape is stated in T instead of by reference, and spec.org no
+  longer cites other documents. =oracle/manifest.json= keeps =draft= as the
+  last draft's name.
+- *0.3.0-draft.1* (2026-12-16): owner's decision.
+  A note records what was running (N10, =ran=) and where on the route the
+  reviewer was (N11, =where=, kept only as the app allows; the claim carries
+  the list). A review is over when every note is closed (P4), and closed notes
+  are archived only by a person running =archive= (P6). Additive: a 0.2 page
+  works with a 0.3 server.
+- *0.2.0* (2026-12-15): sealed, with the same rules as 0.2.0-draft.1 (owner's decision). =oracle/manifest.json= keeps =draft= as
+  the last draft's name.
+- *0.2.0-draft.1* (2026-12-15): owner's decision. An
+  agent can be woken by a note (P5, =wait=), and a reviewer answers a note from
+  the page they read it on (O7). The wire is unchanged except the claim's
+  =spec=; a 0.1.0 page works with a 0.2.0 server.
+- *0.1.0* (2026-12-15): sealed, with the same rules as 0.1.0-draft.4 (owner's decision). The candidates still open in
+  =.meta/handoff.org= go to 0.2. =oracle/manifest.json= keeps =draft= as the
+  last draft's name: a server that claims it is wrong (R1).
+- *0.1.0-draft.4* (2026-12-14): a server names its owner, who gets a note that
+  names nobody (A9; owner's decision). It replaces the
+  "configured default agent" of A3 rule 4, and the claim carries it (R1). Rule 4
+  now says what =for= resolves to.
+  Also in draft.4: notes can be read back (V, O6; owner's decision), at =GET <base>?path==, from an earlier read-back
+  draft. Two things differ from it: no =path= is the claim, and =needs-info= and =reopened=,
+  which it didn't have, count as not closed. The other candidates are still open.
+- *0.1.0-draft.3* (2026-11-28), from a second implementer's review: A7's lock holds across processes and the P commands take it;
+  E2 comes before W; =flags_overridden= (N4), and A3 rule 3 routes on that,
+  not on every flag that is on; the server's flags win only for this request's
+  context; pins are bounded and =capture= says what the image is (N9); the
+  claim span is optional and the overlay names its runner on every request.
+  Also: a feature name has a flag key's pattern.
+- *0.1.0-draft.2* (2026-11-28), all found by writing the gate: =status_bytes=
+  is 32768 (a reply at its limit didn't fit); an inbox line has no
+  =delivered=, and the order of writes is fixed (A6); A8 says who keeps a
+  contested inbox; T2 gives the exact =url.path=; =page_build= is a string.
+- *0.1.0-draft.1* (2026-11-28): first draft, from F1-F7. New: per-agent and
+  per-feature routing (A), the implementation's own channel guard (W),
+  =needs-info= and =reopened= (S), flags on a note (N4), the claim (R1), and
+  a conformance gate.
