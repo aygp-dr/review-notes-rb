@@ -1,6 +1,6 @@
 #+TITLE: Review notes: the host-app profile
-#+PROPERTY: version 0.1.0
-#+PROPERTY: spec 0.3.0
+#+PROPERTY: version 0.2.0-draft.1
+#+PROPERTY: spec 0.4.0-draft.2
 #+DATE: 2026-12-16
 
 =spec.org= says what a review-notes server does. This profile says what an
@@ -45,6 +45,9 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
   =wontfix= for it is a 200. So no form-token check stands in front of the
   routes (W6). The gate's traffic is named as G4 says, with a run starting
   =rn-host-=, and it closes the note it files.
+- *D7* The claim carries =identity= (spec R1) for the checkout the server
+  serves, so the overlay shows which checkout this is (O9). Not yet checked by
+  =gates/host.py=: to be added before 0.2.0 is sealed.
 
 * In production (X)
 - *X1* Every method of =GET POST PUT PATCH DELETE OPTIONS= on =<base>=,
@@ -79,6 +82,9 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--scr
   path: X3 matches the file name only.
 
 * Changes
+- 0.2.0-draft.1: for spec 0.4.0-draft.2. D7, the claim's =identity=. The
+  overlay shows it (O9) and names its default target (O10), so the overlay no
+  longer matches =host-0.1.0='s seal, and =oracle/HOST-SEAL= is gone until 0.2.0.
 - 0.1.0: sealed (tag =host-0.1.0=), with 0.1.0-draft.1's rules. First
   passing subject: review-notes-petstore, dev and prod.
 - 0.1.0-draft.1: first draft. D1-D6, X1-X3, H1-H4, for spec 0.3.0.
