@@ -142,17 +142,24 @@ sequenceDiagram
 
 ## Install
 
-It isn't on rubygems. It needs Ruby 3.3 or later and Rack 3, and belongs in
-the development group only.
+It isn't on rubygems. It needs Ruby 3.3 or later and Rack 3, and is for
+development only.
 
-From git, pinned to a release tag:
+From git, pinned to a release tag, in a Bundler group of its own:
 
 ```ruby
 # Gemfile
-group :development do
+group :review_notes do
   gem "review-notes", git: "https://github.com/aygp-dr/review-notes-rb.git", tag: "v0.3.0"
 end
 ```
+
+`review_notes` isn't an environment, so `Bundler.require` never loads the gem
+by itself; the app requires it where it wants it (below). A checkout that
+can't or won't have it runs `BUNDLE_WITHOUT=review_notes bundle install`,
+which leaves out this gem and nothing else from development. The simple
+alternative is `group :development`, which `Bundler.require` loads in
+development by the gem's name; then the app can't run without it.
 
 From a release: each GitHub release has the `.gem` and a `SHA256SUMS`.
 
@@ -161,9 +168,6 @@ gh release download v0.3.0 --repo aygp-dr/review-notes-rb
 shasum -a 256 -c SHA256SUMS
 gem install --local review-notes-0.3.0.gem
 ```
-
-`Bundler.require` loads it by the gem's name, so nothing else is needed in a
-Rails app.
 
 The release is built and checked with `gmake package package-check`: the
 gem's files are the gemspec's and nothing else, the leak scan finds nothing in
@@ -175,21 +179,55 @@ rubygems.
 
 ### In Rails
 
-Insert it in `config/environments/development.rb` only, with a data dir inside
-the app, and serve the script from the layout only in development:
+In `config/environments/development.rb` only: require the gem, carry on
+without it if it isn't in the bundle, and mount it only when it loaded.
 
 ```ruby
-config.middleware.use ReviewNotes::Middleware,
-  enabled: true, data_dir: Rails.root.join("tmp/review-notes").to_s, owner: "my-agent"
+begin
+  require "review_notes"
+rescue LoadError
+  # Bundled without it (BUNDLE_WITHOUT=review_notes): the app runs without notes.
+end
+config.x.review_notes = defined?(ReviewNotes::Middleware) ? true : false
+if config.x.review_notes
+  config.middleware.use ReviewNotes::Middleware,
+    enabled: true, data_dir: Rails.root.join("tmp/review-notes").to_s, owner: "my-agent"
+end
 ```
+
+In the layout, the overlay's tag only when the middleware is mounted, so a
+page never asks for a script nobody serves:
 
 ```erb
-<% if Rails.env.development? %><script src="/review-notes.js" defer></script><% end %>
+<% if Rails.configuration.x.review_notes == true %><script src="/review-notes.js" defer></script><% end %>
 ```
 
+Compare with `true`: `config.x` answers an empty options object for a key
+that was never set, as in test and production, and that object is truthy.
+
 `bin/rails test` runs in the test environment, so a test of the middleware
-runs with `bin/rails test -e development`. In production the gem isn't loaded
-at all, since it is in the development group.
+runs with `bin/rails test -e development`. In production nothing requires the
+gem, so it isn't loaded.
+
+### Check an app
+
+`gates/host.py` checks an app that installs the gem, from outside, over HTTP
+(the host-app profile, `host.org`, sealed as host-0.1.0). Run the app in each
+mode on loopback, then:
+
+```sh
+python3 gates/host.py --mode dev  --url http://127.0.0.1:3000/ --page /some/page
+python3 gates/host.py --mode prod --url http://127.0.0.1:3001/ --page /some/page
+python3 gates/host.py --self-test     # the host gate's own calibration
+python3 gates/check.py --self-test    # the server gate's (spec.org, G2)
+```
+
+In development it wants the claim, the overlay served byte for byte, its tag
+on the page, cross-site and foreign-host writes refused and no form token in
+front of the routes; in production, every route and the overlay a 404 and no
+tag. A private example app, a small Rails pet store set up as above, passes
+both modes; development without the gem is neither mode, so that app tests it
+itself.
 
 ## Configure
 
@@ -204,17 +242,9 @@ use ReviewNotes::Middleware,
 run MyApp
 ```
 
-In Rails, the same in `config/environments/development.rb`:
-
-```ruby
-config.middleware.use ReviewNotes::Middleware, enabled: true, app_name: "shop"
-```
-
-and load the overlay in the development layout:
-
-```html
-<script src="/review-notes.js" defer></script>
-```
+In Rails, the same options go to `config.middleware.use` in
+`config/environments/development.rb`, as "In Rails" above shows, with the
+overlay's tag in the layout only when it is mounted.
 
 | option | default | |
 |---|---|---|
