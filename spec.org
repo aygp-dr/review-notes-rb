@@ -1,5 +1,5 @@
 #+TITLE: Review notes: a wire spec
-#+PROPERTY: version 0.3.0
+#+PROPERTY: version 0.4.0-draft.1
 #+DATE: 2026-12-16
 
 A reviewer looks at a running app in development, writes a note on what they
@@ -274,6 +274,42 @@ the server, so two agents on one server shared an inbox.
   - A port registry's label SHOULD be the owner's name. Routing never reads it,
     so a stale one can't misdirect a note.
 
+* Where its files are, by default (I)
+An app with several checkouts (a main checkout and =git worktree=s, one per
+task) needs one data dir per checkout (A9) and an agent name per checkout,
+with nothing to set up. Both are derived from git. Every value here MAY be
+replaced by the app's own configuration or by =REVIEW_NOTES_DATA_DIR= and
+=REVIEW_NOTES_AGENT=; the defaults are for standard worktrees.
+- *I1* The checkout's identity is =<org>/<repo>/<worktree>=:
+  - =org= and =repo= from the =origin= remote's URL (the last two path parts,
+    =.git= dropped); else from a path =.../ghq/<host>/<org>/<repo>=; else
+    =_local= and the checkout's directory name.
+  - =worktree= is =root= for the main checkout (whose =--git-common-dir= is
+    its own =.git=), and otherwise the linked worktree's directory name. Not
+    the branch: a branch is renamed and switched, a detached HEAD has none,
+    and two worktrees can't hold one branch anyway. Not the full path: the
+    directory name is what a person reads, and agent notes kept beside the
+    repo (=agent-notes/<org>/<repo>/<worktree>+<sha>=) use the same key.
+  - Each part is made safe: characters outside =[A-Za-z0-9._-]= become =-=,
+    leading and trailing dots and dashes are dropped, at most 64 characters,
+    and an empty part, =.= or =..= becomes =_=. No remote URL or directory
+    name can climb out of the tree.
+  - Outside git it is =_local/<directory name>/root=.
+- *I2* The default data dir is
+  =${XDG_STATE_HOME:-~/.local/state}/review-notes/<org>/<repo>/<worktree>/=,
+  created mode 700. The *main data dir* is the one whose =worktree= is =root=.
+- *I3* The default agent name in a checkout: on a branch =agent/<task>=,
+  =<task>=; in the main checkout, the server's owner (A9) if the app names one,
+  else =root=; otherwise the branch, else (detached) the =worktree= part. It is
+  then made an agent name: lower case, characters outside =[a-z0-9-]= become
+  =-=, repeated and edge dashes dropped, at most 48; an empty one is =agent=.
+- *I4* Two linked worktrees with one directory name share a key, and so a data
+  dir. =whoami= (P7) says so when =git worktree list= shows another worktree
+  with the same name; it is a warning, not an error.
+- *I5* The identity says nothing about ports. A port registry MAY use
+  =<org>/<repo>/<worktree>= as a label; a port derived from it by hashing
+  would collide, so the port still comes from the registry or the app.
+
 * Statuses (S)
 - *S1* Request: ={"status", "sha"?, "reply"?}=.
   | status       | meaning                                       | who usually sends it |
@@ -411,7 +447,11 @@ works on the files, so it works when the server is down.
   notes with their current status, where =--open= means waiting on the agent.
   =status ID STATUS [--sha S] [--reply R]= records one, as S1-S4 and T2 say
   (the S4 inbox write included), under A7's lock, with the runner and =TRACEPARENT= from the environment and no =http.*=
-  attributes. Every command takes =--data-dir=.
+  attributes. Every command takes =--data-dir=, by default I2's, and
+  =--agent= where it names one, by default I3's. In a linked worktree,
+  =register= also writes the same registration, with the inbox in its own data
+  dir, to the main data dir, so a note filed on the main checkout's server with
+  the agent's flag overridden reaches it (A3 rule 3); =unregister= removes both.
 - *P2* =report= counts notes by current status, per agent and per feature,
   names the server's owner (A9), and exits 1 on a problem: an unrouted note that is waiting on the agent, a
   registration that was skipped, a note whose =about_trace= no span has, a
@@ -431,6 +471,18 @@ works on the files, so it works when the server is down.
   and 3 mean only those two things. It writes nothing. The agent answers each note it takes, with =ack= at least, so
   its next =wait= blocks until a note or a reopening arrives; run in the
   background, its exit is the wake-up. =--all= is as for =list= (P3).
+  In a linked worktree, =list=, =wait= and =status= read its own data dir and
+  the main data dir, and =status= writes to the one that holds the note.
+- *P7* =whoami [--json]= prints the derived =org=, =repo=, =worktree=, branch,
+  agent name and data dir (I1-I4), and the main data dir, and changes nothing.
+- *P8* =report --all= reads every data dir under =<org>/<repo>/= (I2) and
+  reports each, then the totals: the coordinator's view of every worktree.
+- *P9* An implementation's documentation gives a block for an app's agent
+  guide (=AGENTS.md= or its equivalent): run =whoami=; =register= for the
+  feature you are given; keep =wait= running; =ack= every note at once, and
+  =fixed --sha --reply= when done; don't hand back while a note waits (P4);
+  never read another worktree's data dir. Installing the package includes
+  adding that block.
 - *P6* Notes are kept until someone archives them, and a server never does.
   =archive --closed-before TIME= (RFC 3339) moves each note that is closed
   (S3) and whose last status record is older than TIME, with its status
@@ -500,7 +552,7 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 #+end_src
 - *G1* The gate uses only the Python standard library. It checks E, W, R, N,
   A, S, V, C and T from outside, over HTTP and by reading the data dir. It can't
-  see P or O; each implementation tests those itself.
+  see I, P or O; each implementation tests those itself.
 - *G2* =--self-test= serves an honest implementation, which must pass, and one
   liar per planted fault, each of which must fail *on the rule it breaks*. A
   liar that fails for another reason is itself a failure.
@@ -523,12 +575,18 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 - Whether a registration should expire. An agent that stops without
   unregistering still receives notes that nobody reads. For now =report=
   lists each agent's oldest note that is waiting on it.
-- One report over several data dirs.
 - V2 returns neither =ran= nor =where=, so a page can't show a note's build or
   rebuild the place it was written.
 - =traces.jsonl= has no archive.
 
 * Changes
+- *0.4.0-draft.1* (2026-12-16): owner's design (drydock o44). Where the files
+  are by default, from git (I): a data dir per checkout under XDG state keyed
+  =<org>/<repo>/<worktree>=, and an agent name per checkout from its branch.
+  A worktree's agent registers in the main data dir too (P1), reads both
+  (P5), and =whoami= (P7) and =report --all= (P8) are new; the latter answers
+  the Open item on one report over several data dirs. P9 asks for an agent
+  guide block. Nothing on the wire changes.
 - *0.3.0* (2026-12-16): sealed, with 0.3.0-draft.1's rules (owner's decision).
   The gate checks N10 and N11. Two readings are now written down: N10's limit
   of 8 parts counts a =server= part, and N11 ignores other keys inside =where=.
