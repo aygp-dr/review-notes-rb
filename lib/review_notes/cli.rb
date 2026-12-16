@@ -17,6 +17,7 @@ module ReviewNotes
         unregister [AGENT]
         list [--agent A] [--feature F] [--open] [--all] [--json]
         status ID STATUS [--sha S] [--reply R]      runner from BAGGAGE, trace from TRACEPARENT
+        route ID AGENT                              re-address a note to a registered agent (S5, P10)
         wait [--agent A] [--timeout S] [--all]      exit 0 with notes, 3 on timeout
         report [--all]                              --all: every worktree's data dir, then totals
         archive --closed-before TIME
@@ -48,6 +49,7 @@ module ReviewNotes
       when "unregister" then unregister(argv)
       when "list" then list(options)
       when "status" then status(argv, options)
+      when "route" then route(argv)
       when "wait" then wait(options)
       when "report" then options[:all] ? report_all(options) : report
       when "archive" then archive(options)
@@ -186,27 +188,62 @@ module ReviewNotes
 
       request = Statuses.parse({ "status" => status, "sha" => options[:sha], "reply" => options[:reply] }.compact)
       store = holding(note_id) # P5: the data dir that holds the note
-      trace_id, parent = Trace.parse(@env["TRACEPARENT"])
       runner = Trace.runner(@env["BAGGAGE"], @prefix)
-      span = Span.new(name: SPAN_NAMES["status"], trace_id: trace_id || Trace.new_trace_id, parent_span_id: parent,
-                      service: "review-notes")
-      span.attributes.merge!("#{@prefix}.feedback.id" => note_id, "#{@prefix}.feedback.status" => status,
-                             "#{@prefix}.driver" => runner.fetch("driver", "unknown"))
-      begin
-        record = Statuses.append(store, note_id, request, trace_id: span.trace_id, runner: runner)
+      span = command_span(SPAN_NAMES["status"], runner, "id" => note_id, "status" => status)
+      written(store, span) do
+        record = Statuses.append(registry_for(store), note_id, request, trace_id: span.trace_id, runner: runner)
         @out.puts(ReviewNotes.json_line(record))
-        0
-      rescue Refusal => refusal
-        span.attributes["#{@prefix}.feedback.problem"] = refusal.problem
-        @err.puts(refusal.message)
-        1
-      ensure
-        failed = span.attributes.key?("#{@prefix}.feedback.problem")
-        store.append(store.traces_path, span.to_h(failed ? "ERROR" : "OK")) if File.directory?(store.root)
       end
     rescue Refusal => refusal # S1: the request itself was refused
       @err.puts(refusal.message)
       2
+    end
+
+    # P10, S5: under A7's lock, in the data dir that holds the note (P5).
+    # Exit 0 routed, 1 an unknown note or an agent that isn't registered, 2 bad usage.
+    def route(argv)
+      note_id, agent = argv.shift(2)
+      raise Usage, "route ID AGENT" unless note_id && agent
+      raise Usage, "an agent name is #{AGENT.source}" unless AGENT.match?(agent)
+
+      store = holding(note_id)
+      runner = Trace.runner(@env["BAGGAGE"], @prefix)
+      span = command_span(Routes::SPAN_NAME, runner, "id" => note_id, "route" => agent)
+      written(store, span) do
+        record, failed = Routes.append(registry_for(store), note_id, agent, trace_id: span.trace_id, runner: runner)
+        span.attributes["#{@prefix}.feedback.delivery"] = failed ? "failed" : "delivered"
+        @out.puts(ReviewNotes.json_line(record))
+        @err.puts("#{agent}'s inbox couldn't be written; the note went to _unrouted") if failed
+      end
+    end
+
+    # T2 for a command: the runner and TRACEPARENT from the environment, no http.*.
+    def command_span(name, runner, attributes)
+      trace_id, parent = Trace.parse(@env["TRACEPARENT"])
+      span = Span.new(name: name, trace_id: trace_id || Trace.new_trace_id, parent_span_id: parent, service: "review-notes")
+      span.attributes.merge!(attributes.transform_keys { |key| "#{@prefix}.feedback.#{key}" })
+      span.attributes["#{@prefix}.driver"] = runner.fetch("driver", "unknown")
+      span
+    end
+
+    # Runs the write; 0 when it's taken, 1 when it's refused. The span goes to
+    # the data dir written to either way.
+    def written(store, span)
+      yield
+      0
+    rescue Refusal => refusal
+      span.attributes["#{@prefix}.feedback.problem"] = refusal.problem
+      @err.puts(refusal.message)
+      1
+    ensure
+      failed = span.attributes.key?("#{@prefix}.feedback.problem")
+      store.append(store.traces_path, span.to_h(failed ? "ERROR" : "OK")) if File.directory?(store.root)
+    end
+
+    # A2: a worktree's own data dir goes by its registrations and the main
+    # data dir's; the main data dir goes by its own, as its server does.
+    def registry_for(store)
+      store.equal?(@store) ? Registry.new(@store, main_store) : Registry.new(store)
     end
 
     # --- P5: wakes an agent when there is something for it. Writes nothing.
@@ -274,7 +311,7 @@ module ReviewNotes
         oldest = notes.find(&:waiting_on_agent?)
         @out.puts("  agent #{agent}: #{counts(notes)}#{oldest ? "; oldest waiting #{oldest.id} since #{oldest.record["time"]}" : ""}")
       end
-      people.group_by { |view| view.record.dig("for", "feature") }.compact.sort_by { |feature, _| feature.to_s }.each do |feature, notes|
+      people.group_by { |view| view.target["feature"] }.compact.sort_by { |feature, _| feature.to_s }.each do |feature, notes|
         @out.puts("  feature #{feature}: #{counts(notes)}") if feature
       end
 
@@ -393,7 +430,7 @@ module ReviewNotes
 
     def archived_line?(line, ids)
       record = JSON.parse(line)
-      record.is_a?(Hash) && %w[note status].include?(record["record"]) && ids.include?(record["id"])
+      record.is_a?(Hash) && %w[note status route].include?(record["record"]) && ids.include?(record["id"])
     rescue JSON::ParserError
       false
     end
@@ -442,18 +479,19 @@ module ReviewNotes
                      .sort_by { |view, index| [view.record["time"].to_s, index] }.map(&:first)
     end
 
-    # P1, P3: --agent is a note delivered to it or naming it; --feature names it.
+    # P1, P3: --agent is a note delivered to it or naming it; --feature names it; both as they are now (S5).
     def selected(options)
       all_views.select do |view|
         (options[:all] || !view.automated?) &&
-          (options[:agent].nil? || view.delivered.include?(options[:agent]) || view.record.dig("for", "agent") == options[:agent]) &&
-          (options[:features].empty? || options[:features].include?(view.record.dig("for", "feature")))
+          (options[:agent].nil? || view.delivered.include?(options[:agent]) || view.target["agent"] == options[:agent]) &&
+          (options[:features].empty? || options[:features].include?(view.target["feature"]))
       end
     end
 
+    # The record, with for and delivered as they are now (S5) and V2's history.
     def listed(view)
-      view.record.merge("status" => view.status,
-                        "history" => view.statuses.map { |status| status.slice(*Reading::HISTORY_KEYS) })
+      view.record.merge("status" => view.status, "for" => view.target, "delivered" => view.delivered,
+                        "history" => Reading.history(view))
     end
 
     # C4: reviewer input is quoted, marked, and escaped.

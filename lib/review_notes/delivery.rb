@@ -20,16 +20,18 @@ module ReviewNotes
     end
 
     # A4-A6: write one line to each agent's inbox, under the lock the caller
-    # holds. Returns [delivered, failed?]. A note nobody received goes to
-    # _unrouted.jsonl, so it is never dropped and never sent to everyone.
-    def self.deliver(store, agents, registrations, record)
+    # holds (and the main data dir's, for an inbox there). Returns [delivered,
+    # failed?]. A note nobody received goes to _unrouted.jsonl, so it is never
+    # dropped and never sent to everyone.
+    def self.deliver(registry, agents, registrations, record)
+      store = registry.own
       inboxes = registrations.to_h { |each| [each.agent, each.inbox] }
       delivered = []
       failed = false
       agents.each do |agent|
         inbox = inboxes.fetch(agent, store.default_inbox(agent))
         if File.directory?(File.dirname(inbox)) # A4: a missing directory is never created
-          store.append(inbox, record)
+          registry.append(inbox, record)
           delivered << agent
         else
           failed = true

@@ -296,6 +296,64 @@ class IdentityTest < Minitest::Test
     assert_equal 2, run_cli(main, "report", "--all", "--data-dir", @data_dir).first
   end
 
+  # --- R1 identity, A2 and P10 in a linked worktree
+
+  def test_the_claim_names_the_checkout
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    detached = add_worktree(main, File.join(@scratch, "wt", "spike"))
+    claim = lambda do |dir, **options|
+      server = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: dir, env: @env, **options)
+      JSON.parse(request(server, "GET", "/api/feedback").body)["identity"]
+    end
+
+    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "root", "branch" => "main", "agent" => "lead" },
+                 claim.call(main, owner: "lead"))
+    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "new-save", "branch" => "agent/new-save" },
+                 claim.call(linked)) # no owner, no agent
+    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "spike" }, claim.call(detached))
+    # the checkout is the checkout, wherever its data dir is
+    assert_equal "new-save", claim.call(linked, data_dir: @data_dir)["worktree"]
+    assert_nil claim.call(linked, identity: false)
+  end
+
+  def test_a_worktree_server_reads_the_main_registrations_and_route_writes_where_the_note_is
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    own = state_dir("acme", "shop", "new-save")
+    root = state_dir("acme", "shop", "root")
+    on_main = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: @env, owner: "lead")
+    run_cli(linked, "register", "--feature", "new-save")
+    on_worktree = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: linked, env: @env)
+    assert_equal root, on_worktree.config.main_data_dir
+    assert_nil on_main.config.main_data_dir
+
+    agents = JSON.parse(request(on_worktree, "GET", "/api/feedback").body)["agents"].map { |each| each["agent"] }
+    assert_equal %w[lead new-save], agents # lead is the main data dir's (A9 registered it there)
+    assert_equal ["lead"], file_note(on_worktree, for: { "agent" => "lead" })["delivered"]
+    assert_equal 1, lines(File.join(root, "inbox", "lead.jsonl")).size
+
+    # the operator routes a note filed on main to the worktree's agent; P10 writes to main's data dir
+    filed = file_note(on_main)["id"]
+    assert_equal ["lead"], lines(File.join(root, "feedback.jsonl")).find { |line| line["id"] == filed }["delivered"]
+    code, out, err = run_cli(main, "route", filed, "new-save")
+    assert_equal 0, code, err
+    assert_equal ["new-save"], JSON.parse(out)["delivered"]
+    assert_equal [filed], lines(File.join(own, "inbox", "new-save.jsonl")).map { |line| line["id"] }
+    assert_equal "route", lines(File.join(root, "feedback.jsonl")).last["record"]
+
+    # from the worktree: a note held in main's dir is routed there, by main's registrations
+    code, = run_cli(linked, "route", filed, "lead")
+    assert_equal 0, code
+    assert_equal 2, lines(File.join(root, "feedback.jsonl")).count { |line| line["record"] == "route" }
+    refute(lines(File.join(own, "feedback.jsonl")).any? { |line| line["record"] == "route" })
+    # and one held in its own dir goes by both dirs' registrations
+    held = file_note(on_worktree, for: { "agent" => "new-save" })["id"]
+    assert_equal 0, run_cli(linked, "route", held, "lead").first
+    assert_equal [held], lines(File.join(own, "feedback.jsonl")).select { |line| line["record"] == "route" }.map { |line| line["id"] }
+    assert_equal held, lines(File.join(root, "inbox", "lead.jsonl")).last["id"]
+  end
+
   # --- overrides: the app's own options and the environment (I)
 
   def test_overrides

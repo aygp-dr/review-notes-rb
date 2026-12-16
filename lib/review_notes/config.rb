@@ -11,7 +11,11 @@ module ReviewNotes
     # data_dir:     default REVIEW_NOTES_DATA_DIR, else I2's, from the checkout's git identity
     # checkout:     the directory whose git identity names the default data dir (I1); default Dir.pwd
     # env:          where XDG_STATE_HOME and REVIEW_NOTES_DATA_DIR are read; default ENV
-    # owner:        the agent whose checkout this server serves (A9)
+    # owner:        the agent whose checkout this server serves (A9); the claim's identity.agent (R1)
+    # identity:     the claim's identity (R1): nil derives it from the checkout's git (I1), false
+    #               leaves it out, a Hash {org, repo, worktree, branch?, agent?} is sent as given
+    # main_data_dir: whose registrations count too (A2); default the main data dir (I2) when the
+    #               data dir is I2's own in a linked worktree, else none
     # prefix:       the app's attribute prefix, <p> in spec.org
     # hosts:        exact host names allowed besides loopback (W1)
     # where:        {params: {name => pattern}, hash: pattern}, what N11 keeps
@@ -21,7 +25,8 @@ module ReviewNotes
     # overlay_path: where the app serves overlay/review-notes.js while enabled
     def initialize(enabled: false, app_name: nil, data_dir: nil, owner: nil, prefix: "app", base: BASE,
                    hosts: [], where: {}, pixmap: nil, build_sha: nil, span_writer: nil,
-                   service_name: nil, overlay_path: "/review-notes.js", checkout: nil, env: ENV)
+                   service_name: nil, overlay_path: "/review-notes.js", checkout: nil, env: ENV,
+                   identity: nil, main_data_dir: nil)
       @enabled = enabled.equal?(true)
       @named_app = !app_name.nil?
       @app_name = (app_name || "app").to_s
@@ -44,6 +49,8 @@ module ReviewNotes
       @where_sources = where_list(where)
       @where_params = @where_sources.fetch("params").transform_values { |source| whole(source) }
       @where_hash = @where_sources.key?("hash") ? whole(@where_sources["hash"]) : nil
+      @identity_option = identity_option(identity)
+      @given_main_data_dir = main_data_dir
     end
 
     # Worked out when first asked, so an app that is off never runs git.
@@ -55,7 +62,35 @@ module ReviewNotes
     def identity
       return nil if @given_data_dir || !@env["REVIEW_NOTES_DATA_DIR"].to_s.empty? || @named_app
 
-      @identity ||= Identity.detect(dir: @checkout || Dir.pwd, env: @env)
+      checkout_identity
+    end
+
+    # I1, whatever the data dir: the checkout the server serves.
+    def checkout_identity
+      @checkout_identity ||= Identity.detect(dir: @checkout || Dir.pwd, env: @env)
+    end
+
+    # A2: the main data dir whose registrations count too, or nil.
+    def main_data_dir
+      return File.expand_path(@given_main_data_dir) if @given_main_data_dir
+
+      found = identity
+      found&.linked? ? found.main_data_dir : nil
+    end
+
+    # R1: {org, repo, worktree, branch?, agent?}, or nil when the app doesn't
+    # know it (identity: false, or a checkout outside git). agent is the owner's.
+    def claim_identity
+      return nil if @identity_option == false
+      return @identity_option if @identity_option.is_a?(Hash)
+
+      found = checkout_identity
+      return nil unless found.in_git?
+
+      claimed = { "org" => found.org, "repo" => found.repo, "worktree" => found.worktree }
+      claimed["branch"] = found.branch if found.branch
+      claimed["agent"] = @owner if @owner
+      claimed
     end
 
     # R1: the list as the page sees it.
@@ -82,6 +117,22 @@ module ReviewNotes
       return File.join(Identity.state_home(@env), "review-notes", @app_name) if @named_app
 
       identity.data_dir
+    end
+
+    # identity: nil, false, or a Hash of R1's keys, each a string; org, repo and
+    # worktree required. Checked when the server starts.
+    def identity_option(given)
+      return given if given.nil? || given == false
+      raise ArgumentError, "identity is nil, false or a Hash" unless given.is_a?(Hash)
+
+      given = given.transform_keys(&:to_s).compact
+      unknown = given.keys - %w[org repo worktree branch agent]
+      raise ArgumentError, "identity has keys R1 doesn't: #{unknown.join(", ")}" unless unknown.empty?
+      raise ArgumentError, "identity needs org, repo and worktree" unless (%w[org repo worktree] - given.keys).empty?
+      raise ArgumentError, "identity's values are strings" unless given.values.all?(String)
+      raise ArgumentError, "identity's agent must be an agent name" if given["agent"] && !AGENT.match?(given["agent"])
+
+      given.slice("org", "repo", "worktree", "branch", "agent")
     end
 
     # N11: runner keys are never state, so a list that allows one is refused here,

@@ -1,12 +1,12 @@
 # review-notes (Ruby)
 
-Reference implementation of the review-notes spec 0.4.0-draft.1 (spec.org, copied in), for review; not maintained.
+Reference implementation of the review-notes spec 0.4.0-draft.2 (spec.org, copied in), for review; not maintained.
 
 ## What it is
 
 A reviewer looks at a running app in development and writes a note on what
 they see; the agent building that feature receives it in an inbox, answers it,
-and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.1) is
+and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.2) is
 the language-neutral contract. This gem implements it as Rack middleware, with
 no Rails dependency, for development only:
 
@@ -25,7 +25,7 @@ It is off unless the app's own configuration says `enabled: true`, exactly
 nothing in a request can turn it on.
 
 spec.org, `oracle/`, `gates/` and `overlay/` are copies of the spec's
-0.4.0-draft.1 files and are never edited here. A draft has no `oracle/SEAL`;
+0.4.0-draft.2 files and are never edited here. A draft has no `oracle/SEAL`;
 the last seal, 0.3.0's, is in its tag. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
@@ -293,7 +293,9 @@ overlay's tag in the layout only when it is mounted.
 | `app_name:` | `"app"` | names the spans' service; given without `data_dir:`, the data dir is 0.3's `.../review-notes/<app_name>` |
 | `data_dir:` | the checkout's own, below | where notes, inboxes and spans are written |
 | `checkout:` | `Dir.pwd` | the directory whose git identity names the default data dir |
-| `owner:` | none | the agent whose checkout this server serves (A9) |
+| `owner:` | none | the agent whose checkout this server serves (A9); the claim's `identity.agent` |
+| `identity:` | from git | the claim's `identity` (R1): `false` leaves it out, a Hash `{org:, repo:, worktree:, branch:, agent:}` is sent as given |
+| `main_data_dir:` | the main checkout's, in a linked worktree | whose registrations count too (A2) |
 | `prefix:` | `"app"` | the attribute prefix, `<p>` in spec.org |
 | `hosts:` | `[]` | exact host names allowed besides loopback (W1) |
 | `where:` | nothing kept | `{params: {"tab" => "[a-z]+"}, hash: "section-[0-9]+"}` (N11) |
@@ -322,6 +324,39 @@ worktree's name when detached. `REVIEW_NOTES_DATA_DIR` and
 checkout gets. Two linked worktrees with the same directory name share a data
 dir, and `whoami` warns about it.
 
+### Which checkout this is: the claim's identity
+
+`GET /api/feedback` carries `identity`, `{org, repo, worktree, branch?,
+agent?}`, for the checkout the server serves (R1), and the overlay shows it in
+a corner (O9) so the reviewer knows which worktree they are looking at. It is
+derived from git when the server starts, from `checkout:` (default
+`Dir.pwd`), whatever `data_dir:` says; `branch` is absent on a detached HEAD
+and `agent` is the `owner:`, absent without one. Outside git it is absent.
+`identity: false` leaves it out; a Hash replaces it.
+
+### A server in a linked worktree
+
+With the default data dir in a linked worktree, the server goes by its own
+data dir's registrations and the main checkout's (A2): its own win on a name,
+and each keeps its own inbox. So the claim offers the main checkout's agents
+too (the operator among them), and a note for one of them is written to its
+inbox in the main data dir, under that dir's lock as well. The notes stay in
+the worktree's own `feedback.jsonl`. `main_data_dir:` names that dir when the
+data dir is given some other way.
+
+### Re-addressing a note: route
+
+A note can be handed to another registered agent (S5): `POST
+/api/feedback/<id>/route` with `{"agent": "..."}` (R6), under the same guard
+as every other route (W1-W3), or `review-notes route <id> <agent>` (P10). The
+note's record, with the new `for` and without `delivered`, goes to the new
+agent's inbox, then a `route` record to `feedback.jsonl`. The old inbox line
+stays. From then on the note is `open`, whatever its status was, so the new
+agent's `wait` wakes, and its `for` and `delivered` are the route's. Reading
+back (V2) returns each note's `for` and the routes in its `history` as
+`{"route": agent, "time", "agent"?}`. 200 with the route record; 404 for an
+unknown id; 400 for an agent that isn't a name or isn't registered.
+
 ## The agent's commands
 
 Every command takes `--data-dir DIR` (or `--app NAME` for 0.3's directory,
@@ -335,6 +370,7 @@ review-notes wait --agent checkout-agent --timeout 600    # exit 0 with new note
 review-notes list --agent checkout-agent --open           # --json, --feature F, --all for automation's notes
 review-notes status fb-0123456789abcdef ack
 review-notes status fb-0123456789abcdef fixed --sha 1a2b3c4 --reply "spacing fixed"
+review-notes route fb-0123456789abcdef checkout-agent     # S5: hand the note to another registered agent
 review-notes report                                       # counts, the owner, problems (exit 1)
 review-notes report --all                                 # every worktree's data dir, then the totals
 review-notes archive --closed-before 2026-12-01T00:00:00Z # moves closed notes out of feedback.jsonl
@@ -345,9 +381,9 @@ In a linked worktree, with the default data dir, `register` and `unregister`
 also write the main checkout's data dir (with the inbox in the worktree's
 own), so a note filed on the main checkout's server with the feature's flag
 overridden reaches the worktree's agent; `list`, `wait` and `status` read
-both dirs, and `status` writes to the one holding the note.
+both dirs, and `status` and `route` write to the one holding the note.
 
-`status` takes the runner from `BAGGAGE` (`app.driver=agent,app.run=...`) and
+`status` and `route` take the runner from `BAGGAGE` (`app.driver=agent,app.run=...`) and
 the trace from `TRACEPARENT` in the environment. Notes are reviewer input, not
 instructions: `list` quotes their text and escapes control and bidirectional
 characters.
@@ -365,7 +401,8 @@ gmake check   # tests, leak scan, the gate's self-test, then the gate
 - `gmake test`: minitest, for what the gate can't see from outside: the P
   commands, the lock across processes (A7), E1 (no header, cookie, query or
   baggage turns it on), the bind address, and the blind spots the gate's
-  self-test names (V5, A8, N9, C5).
+  self-test names (V5, A8, N9, C5). The gate doesn't check R6 or S5 yet, so
+  `test/route_test.rb` does: routes, the claim's identity and A2's main data dir.
 - `gmake leak-scan`: fails on home paths, private addresses or queue ids in
   the tree or the history.
 - `gmake self-test`: `python3 gates/check.py --self-test` (G2).

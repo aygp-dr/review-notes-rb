@@ -1,6 +1,6 @@
 # Where spec.org leaves a choice, and what this implementation chose
 
-spec.org is 0.4.0-draft.1 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
+spec.org is 0.4.0-draft.2 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
 tag) and copied in unchanged. Each entry names the rule, the question, and the
 choice made here.
 
@@ -165,3 +165,59 @@ choice made here.
   without one.
 - **`--closed-before`** accepts what Ruby's `Time.iso8601` accepts, which
   includes a date without a time.
+
+## Routes and identity (0.4.0-draft.2)
+
+- **The route's span (T2, R6).** T2 has no row for R6. The span is
+  `review.feedback.route`, with `url.path` `<base>/{id}/route` and the
+  attributes `<p>.feedback.id`, `<p>.feedback.route` (the agent) and
+  `<p>.feedback.delivery` (`delivered` or `failed`). `route ID AGENT` writes
+  the same span, without `http.*`, as `status` does.
+- **Order of R6's answers.** An id that isn't an id is a 404 before the body
+  is read; then the body (C2: `status_bytes` is its limit, malformed JSON and a
+  non-object are 400s); then an agent that isn't a name is a 400; then, under
+  the lock, an unknown note is a 404 and an agent that isn't registered a 400.
+  Other keys in the body are ignored.
+- **A route whose inbox can't be written (S5, A6).** Still a 200 and still
+  recorded: the route's `delivered` is `[]`, the inbox line goes to
+  `_unrouted.jsonl` so it is never dropped, and the span says `failed`. The
+  note's `for` is still the route's. `delivered` is present on every route
+  record, `[agent]` or `[]`.
+- **Routing to the agent it is already for** is allowed: it writes another
+  inbox line and reopens the note.
+- **Which `for` and `delivered` (S5).** After a route, everything that reads a
+  note's target uses the route's: V2's `for`, a reopening's inboxes (S4),
+  `list --agent` and `--feature`, `wait`, and `report`'s per-agent and
+  per-feature counts. `list --json` and `wait` print the record with `for` and
+  `delivered` as they are now; the stored note line is never edited.
+- **V2's route entry** is `{"route": <agent routed to>, "time", "agent"?}`,
+  `agent` being the runner's label as in a status entry. A route record with
+  `id`, `time` and `for.agent` is not counted in `skipped` (V5 predates
+  routes).
+- **`archive` (P6)** moves a note's route records with it, as it moves its
+  status records, so no route is left behind without its note.
+- **`route ID AGENT` exit codes.** 0 routed; 1 an unknown note or an agent
+  that isn't registered; 2 bad usage, a name that isn't an agent's included.
+- **The claim's `identity` (R1).** Derived from git (I1) when the server
+  starts, from `checkout:` (default `Dir.pwd`), even when `data_dir:` or
+  `REVIEW_NOTES_DATA_DIR` names the data dir: it says which checkout the server
+  serves, not where its files are. `branch` is absent on a detached HEAD.
+  `agent` is the `owner:` (A9) and absent without one; I3's name for a
+  checkout without an owner isn't sent. Outside git the app doesn't know which
+  checkout it is, so `identity` is absent rather than I1's `_local/...` key.
+  `identity: false` leaves it out; a Hash with `org`, `repo` and `worktree`
+  (strings) and optional `branch` and `agent` is sent as given. Worked out
+  once, so a branch switched while the server runs shows after a restart.
+- **The main data dir's registrations (A2)** count when the data dir is I2's
+  own in a linked worktree, as for the commands, or when `main_data_dir:`
+  names one. A missing main data dir has no registrations and is never
+  created. Own win on a name; A8 is then applied across both, so two names
+  never share an inbox. `report` reads one dir's registrations, as before.
+- **Locks across two dirs (A7).** A line to an inbox inside the main data dir
+  is written under that dir's lock as well as the worktree's own, own first.
+  The main checkout's server only ever takes its own, so the order can't
+  cycle. The lock is re-entrant per data dir within a thread.
+- **`route` from a worktree (P10)** writes where the note is held, as `status`
+  does. A note held in the worktree's own dir goes by both dirs'
+  registrations; one held in the main data dir goes by the main data dir's
+  only, which are what its server would see.
