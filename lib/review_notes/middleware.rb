@@ -7,7 +7,6 @@ module ReviewNotes
   #   use ReviewNotes::Middleware, enabled: true, app_name: "shop", owner: "checkout-agent"
   class Middleware
     OVERLAY = File.expand_path("../../overlay/review-notes.js", __dir__)
-    OFF = [204, { "cache-control" => "no-store" }, [].freeze].freeze
 
     attr_reader :config, :store, :pins
 
@@ -22,7 +21,7 @@ module ReviewNotes
       path = env["PATH_INFO"].to_s
       return overlay if @config.enabled && path == @config.overlay_path && env["REQUEST_METHOD"] == "GET"
       return @app.call(env) unless path == @config.base || path.start_with?("#{@config.base}/")
-      return OFF unless @config.enabled # E2: whatever the method, path, Host or Origin
+      return off unless @config.enabled # E2: whatever the method, path, Host or Origin
 
       Exchange.new(env, self).respond
     end
@@ -49,6 +48,12 @@ module ReviewNotes
 
       @store.register(@config.owner) unless File.exist?(@store.path("agents", "#{@config.owner}.json"))
       @store.locked { @store.write_atomically(owner_file, { "owner" => @config.owner, "time" => ReviewNotes.now }) }
+    end
+
+    # E2: a new Array, headers Hash and body each time, since middleware above
+    # this one may change any of them (Rack's SPEC allows it).
+    def off
+      [204, { "cache-control" => "no-store" }, []]
     end
 
     def overlay
