@@ -29,6 +29,117 @@ files and are never edited here. The spec's home and this implementation live
 under different accounts, so looking for sibling repositories won't find one
 from the other.
 
+## How it works
+
+Rule ids (E2, W1, A3, ...) are spec.org's.
+
+### A note, through the middleware
+
+In a Rails app the middleware is added in development only, after Rails' own
+middleware, so Rails' host check may refuse a foreign `Host` (403) before W1
+does. In production the gem isn't loaded, and the base is the router's 404.
+The guards run in W5's order, all before the body is read.
+
+```mermaid
+flowchart TD
+  subgraph dev["Rails development: config/environments/development.rb"]
+    direction TB
+    rails["Rails middleware, Host check included"] --> rn["ReviewNotes::Middleware"]
+    rn -->|"not under the base, not the overlay"| router["Rails router, the app"]
+  end
+  subgraph prod["Rails production"]
+    prouter["Rails router"] --> p404["404: the gem isn't loaded"]
+  end
+  rn --> req["POST /api/feedback"]
+  req --> off{"enabled: true?"}
+  off -->|no| r204["204, no body, nothing written (E2, W5)"]
+  off -->|yes| host{"Host is loopback? (W1)"}
+  host -->|no| r421["421"]
+  host -->|yes| origin{"same-origin? (W2)"}
+  origin -->|no| r403["403"]
+  origin -->|yes| json{"application/json? (W3)"}
+  json -->|no| r415["415"]
+  json -->|yes| valid{"a valid note? (N, C)"}
+  valid -->|no| r400["400 or 413"]
+  valid -->|yes| route["route (A3): for.agent, then for.feature, then an overridden flag, then the owner"]
+  route --> lock["under the lock (A6, A7): inbox lines, or _unrouted (A5), then feedback.jsonl"]
+  lock --> span["span review.feedback (T2)"]
+  span --> r201["201 {id, trace_id, delivered}"]
+  r421 & r403 & r415 & r400 --> refused["span with status ERROR and a problem word (T3), no record, no inbox line"]
+```
+
+### A note's status
+
+From spec.org S. Open, ack and reopened are waiting on the agent (what
+`review-notes wait` wakes for, P5), needs-info on the reviewer, fixed and
+wontfix are closed. These are the usual moves; any status may follow any
+other (S3), and who sends which is convention. Closed isn't final: the
+reviewer can reopen. Only `archive` (P6) takes a note out.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> open: reviewer files a note (R2)
+  open --> ack: agent
+  open --> needs_info: agent
+  ack --> fixed: agent, with sha
+  ack --> wontfix: agent, with reply
+  ack --> needs_info: agent
+  needs_info --> reopened: reviewer answers (O7)
+  fixed --> reopened: reviewer (O7)
+  wontfix --> reopened: reviewer (O7)
+  reopened --> ack: agent
+  fixed --> archived: archive --closed-before (P6)
+  wontfix --> archived: archive --closed-before (P6)
+  archived --> [*]
+  state "needs-info" as needs_info
+  classDef agent fill:#fde68a,color:#000
+  classDef reviewer fill:#bfdbfe,color:#000
+  classDef closed fill:#bbf7d0,color:#000
+  class open,ack,reopened agent
+  class needs_info reviewer
+  class fixed,wontfix closed
+```
+
+### One review, end to end
+
+The agent works from the data dir with the `review-notes` command; the
+server needn't be running for that.
+
+```mermaid
+sequenceDiagram
+  actor R as Reviewer
+  participant O as Overlay (browser)
+  participant M as ReviewNotes::Middleware
+  participant D as Data dir
+  actor A as Agent
+  A->>D: review-notes register checkout-agent --feature F (A2)
+  O->>M: GET /api/feedback
+  M-->>O: 200 claim: agents, owner (R1, O1)
+  R->>O: the note key, then picks an element and writes the note
+  O->>M: POST /api/feedback, traceparent, baggage (O3)
+  M->>D: inbox line, feedback.jsonl, span (A6, T2)
+  M-->>O: 201 {id, delivered} (R2)
+  O-->>R: who received it, or nobody (O2)
+  A->>D: review-notes wait --agent checkout-agent (P5)
+  D-->>A: the note, exit 0
+  A->>D: review-notes status ID ack (P1)
+  Note over A: fixes it and commits
+  A->>D: review-notes status ID fixed --sha S --reply R
+  O->>M: GET /api/feedback?path=/page (V1, O6)
+  M-->>O: notes with status and replies
+  O-->>R: fixed, the reply, how long ago
+  alt the fix is right
+    Note over R,A: closed (S3), and archive moves it out later (P6)
+  else the fix is wrong
+    R->>O: an answer
+    O->>M: POST /api/feedback/ID status reopened, reply (O7, R4)
+    M->>D: status record, and a line in the agent's inbox (S4)
+    D-->>A: the next wait wakes (P5)
+  end
+```
+
+
 ## Install
 
 ```ruby
