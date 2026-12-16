@@ -1,0 +1,84 @@
+#+TITLE: Review notes: the host-app profile
+#+PROPERTY: version 0.1.0
+#+PROPERTY: spec 0.3.0
+#+DATE: 2026-12-16
+
+=spec.org= says what a review-notes server does. This profile says what an
+app that installs one must show from outside: the server on in development,
+with the overlay on its pages, and nothing of it in production. It knows no
+framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
+
+* Status and sealing
+- A version ending =-draft.N= may change at any time.
+- *Sealed* means the suffix is dropped, the commit is tagged =host-X.Y.Z=, and
+  =oracle/HOST-SEAL= holds the sha256 of =host.org=, =gates/host.py= and
+  =overlay/review-notes.js=. A sealed version never changes.
+- Each version names the sealed =spec.org= it holds an app to (=spec= above).
+  The profile is versioned apart from the spec, so a change here never
+  changes the server's seal, and a server doesn't re-pin for it.
+
+* Terms
+- *base*: the server's route prefix, default =/api/feedback= (=spec.org=).
+- *script*: the path the app serves the overlay at, default =/review-notes.js=.
+- *page*: a path of the app's own that renders HTML, default =/=.
+- *dev*: the app run as its developers run it. *prod*: the app built and
+  booted as it ships, served on loopback for the check.
+
+* In development (D)
+- *D1* =GET <base>= is a 200 with a JSON claim (R1) whose =spec= is this
+  profile's =spec=. A 204 means the server is installed but off (E2).
+- *D2* =GET <script>= is a 200 with a JavaScript media type
+  (=text/javascript= or =application/javascript=), and its body is
+  =overlay/review-notes.js= byte for byte. An app that builds its own overlay
+  (=spec.org=, O) says so (=--own-overlay=); then the body must not be empty,
+  and the gate prints that it wasn't compared.
+- *D3* =GET <page>= is a 200 =text/html= page with a =<script>= element whose
+  =src=, resolved against the page's URL, is =<script>= on the same origin.
+- *D4* A note posted to =<base>= with an =Origin= of another site is a 403,
+  and so is one with =Sec-Fetch-Site: cross-site= and no =Origin= (W2). It
+  proves the server's guard is the one answering, not skipped by how the app
+  mounted it.
+- *D5* A request whose =Host= isn't loopback is refused with a 400, 403 or
+  421, never a 2xx. The server answers 421 (W1); a host guard of the app's
+  own MAY answer first.
+- *D6* A same-origin note, JSON with no form token, is a 201, and a status
+  =wontfix= for it is a 200. So no form-token check stands in front of the
+  routes (W6). The gate's traffic is named as G4 says, with a run starting
+  =rn-host-=, and it closes the note it files.
+
+* In production (X)
+- *X1* Every method of =GET POST PUT PATCH DELETE OPTIONS= on =<base>=,
+  =<base>/capture=, =<base>/fb-0000000000000000= and =<base>/rn-host= is a
+  404. A 204 is a failure: it is a server installed and off (E2), and in
+  production the server isn't installed at all.
+- *X2* =GET <script>= is a 404.
+- *X3* =GET <page>= is a 200 =text/html= page, and no =<script>= element's
+  =src= path ends with the script's file name.
+
+* The gate (H)
+#+begin_src bash
+python3 gates/host.py --self-test
+python3 gates/host.py --mode dev  --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback] [--own-overlay]
+python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
+#+end_src
+- *H1* It uses only the Python standard library, and talks only to a
+  loopback URL; any other is exit 2.
+- *H2* =--self-test= serves an honest host in each mode, which must pass, and
+  one liar per planted fault, each of which must fail on the rule it breaks
+  and on no other.
+- *H3* Exit 0 is a pass and 1 a failure, with one line for each failure that
+  starts with the rule. Exit 2 means it couldn't check (the page didn't
+  answer), which is never a pass.
+- *H4* It doesn't replace =gates/check.py=: D checks how the app installed
+  the server, not the server. A pass names both modes only when both ran.
+
+* Open
+- A host with several pages, or a page only a signed-in user sees: the gate
+  checks one page.
+- A production build that serves the overlay from a CDN or an asset digest
+  path: X3 matches the file name only.
+
+* Changes
+- 0.1.0: sealed (tag =host-0.1.0=), with 0.1.0-draft.1's rules. First
+  passing subject: review-notes-petstore, dev and prod.
+- 0.1.0-draft.1: first draft. D1-D6, X1-X3, H1-H4, for spec 0.3.0.
