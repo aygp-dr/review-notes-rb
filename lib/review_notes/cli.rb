@@ -189,6 +189,7 @@ module ReviewNotes
       request = Statuses.parse({ "status" => status, "sha" => options[:sha], "reply" => options[:reply] }.compact)
       store = holding(note_id) # P5: the data dir that holds the note
       runner = Trace.runner(@env["BAGGAGE"], @prefix)
+      runner["agent"] ||= default_agent # P1: S6 knows who is writing
       span = command_span(SPAN_NAMES["status"], runner, "id" => note_id, "status" => status)
       written(store, span) do
         record = Statuses.append(registry_for(store), note_id, request, trace_id: span.trace_id, runner: runner)
@@ -223,6 +224,7 @@ module ReviewNotes
       span = Span.new(name: name, trace_id: trace_id || Trace.new_trace_id, parent_span_id: parent, service: "review-notes")
       span.attributes.merge!(attributes.transform_keys { |key| "#{@prefix}.feedback.#{key}" })
       span.attributes["#{@prefix}.driver"] = runner.fetch("driver", "unknown")
+      span.attributes["gen_ai.agent.name"] = runner["agent"] if runner["agent"]
       span
     end
 

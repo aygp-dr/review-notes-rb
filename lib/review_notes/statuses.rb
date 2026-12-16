@@ -34,6 +34,7 @@ module ReviewNotes
         note = store.view(note_id)
         raise Refusal.new(404, "not-found", "no note with that id") unless note
 
+        refuse_other_agent(note, runner)
         record = { "record" => "status", "id" => note_id, "time" => ReviewNotes.now, "trace_id" => trace_id,
                    "status" => request["status"], "untrusted" => true, "driver" => runner.fetch("driver", "unknown") }
         record.merge!(request.slice("sha", "reply"), runner.slice("run", "agent"))
@@ -41,6 +42,20 @@ module ReviewNotes
         store.append(store.feedback_path, record)
         record
       end
+    end
+
+    # S6: after a route, until the next one, only the route's for.agent or the
+    # reviewer (no agent named) writes a status. Nothing is written on refusal.
+    # The agent is a label (V2): this stops a slip, not a liar.
+    def self.refuse_other_agent(note, runner)
+      return if note.routes.empty?
+
+      routed = note.target["agent"]
+      writer = runner["agent"]
+      return if writer.nil? || writer == routed
+
+      raise Refusal.new(409, "routed", "this note was routed to #{routed}, so only #{routed} or the reviewer may set its " \
+                                       "status; to send it to another agent, route it (review-notes route ID AGENT)")
     end
 
     # S4, to the note's current delivered (S5: a route's, after one).

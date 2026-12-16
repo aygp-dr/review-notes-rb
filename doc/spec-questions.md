@@ -161,7 +161,8 @@ choice made here.
   per-feature counts use the same.
 - **`list --json` and `wait`** print a JSON array of records, each with
   `status` set to the current status and a `history` as V2 shapes it.
-- **Exit codes.** `status`: 0 stored, 1 unknown note, 2 a request S1 refuses.
+- **Exit codes.** `status`: 0 stored, 1 unknown note or a status S6 refuses,
+  2 a request S1 refuses.
   Every command: 2 for bad usage. `wait`: only 0 and 3, as P5 says, unless the
   usage is wrong.
 - **`report`** checks `about_trace` and `review.feedback` spans against
@@ -248,3 +249,30 @@ choice made here.
   dir's; nothing is held between requests. The owner's registration (A9) is a
   file written at start, so removing it ends it like any other, and a server
   doesn't write it again until it restarts.
+
+## Who may answer a routed note (S6, 0.4.0-draft.4)
+
+- **When S6 applies.** Only once the note has a route record; the writer is
+  compared with the last route's `for.agent`. Before any route, every agent's
+  status is taken, as before.
+- **The reviewer** is a status whose runner names no agent
+  (`gen_ai.agent.name` absent, or not a runner value, which is ignored as
+  absent). A driver alone (`<p>.driver=human`) doesn't name an agent.
+- **R4's order.** The id (404), then the body (C2 and S1, 400 or 413), then,
+  under the lock, an unknown note (404), then S6 (409). A refused status is
+  never parsed into a record.
+- **"Writes nothing" (S6)** means no status record in `feedback.jsonl` and no
+  inbox line, a reopening's S4 line included. The refused request's span is
+  still written, as T3 asks of every refusal, with status `ERROR`.
+- **The problem word (T3)** is `routed`; T3's list has no word for it.
+- **The message** names the agent the note was routed to and says that
+  `route` sends it elsewhere. It quotes nothing from the request (C5): the
+  name comes from the stored route record, which matched the agent pattern.
+  The CLI prints the same message to standard error and exits 1.
+- **The CLI's writer (P1).** `status` uses `gen_ai.agent.name` from
+  `BAGGAGE`; without it, I3's agent (with `REVIEW_NOTES_AGENT` in its place,
+  as for every command), which is then also the record's `agent`. An invalid
+  `REVIEW_NOTES_AGENT` is bad usage (2), as for the other commands. The
+  command's span now carries `gen_ai.agent.name` when an agent is named, as
+  the server's span does. The reviewer has no way to answer from the CLI
+  after a route without naming an agent; the page is the reviewer's tool.
