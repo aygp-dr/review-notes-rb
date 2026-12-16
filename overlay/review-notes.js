@@ -480,16 +480,31 @@
       return null;
     }
 
-    /** Agents and features the server knows, with nobody chosen: then the server decides, by its own rules (O10). */
+    /**
+     * O10: one plain choice, the rest folded away. On a worktree's page (the claim names its agent),
+     * that agent, selected and labelled with its branch; else "whoever it concerns" (no "for": A3
+     * decides). Then the operator, for a note that isn't about the work under way; then the others.
+     */
     function whoFor() {
+      const identity = claim.identity || {};
+      const option = (value, label, selected = false) => make("option", { value: value ? JSON.stringify(value) : "", ...(selected ? { selected: "" } : {}) }, label);
+      const working = identity.agent;
+      const operator = identity.operator && identity.operator !== working ? identity.operator : null;
+      const routed = routedTo();
+      const first = working
+        ? option({ agent: working }, identity.branch ? `${working} (${identity.branch})` : working, true)
+        : option(null, routed ? `Whoever it concerns: ${routed}` : "Whoever it concerns: nobody yet (unrouted)");
+      const shown = new Set([working, operator].filter(Boolean));
+      const others = claim.agents.map((entry) => entry.agent).filter((agent) => !shown.has(agent));
       const features = [...new Set(claim.agents.flatMap((entry) => entry.features))].sort();
       const group = (label, kind, names) => names.length
-        ? [make("optgroup", { label }, ...names.map((item) => make("option", { value: JSON.stringify({ [kind]: item }) }, item)))] : [];
-      const routed = routedTo();
+        ? [make("optgroup", { label }, ...names.map((item) => option({ [kind]: item }, item)))] : [];
       return make("select", {},
-        make("option", { value: "" }, routed ? `Whoever it concerns: ${routed}` : "Whoever it concerns: nobody yet (unrouted)"),
-        ...group("Agent", "agent", claim.agents.map((entry) => entry.agent)),
-        ...group("Feature", "feature", features));
+        first,
+        ...(operator ? [option({ agent: operator }, `Operator: ${operator}, not about this work`)] : []),
+        ...(working ? [option(null, routed ? `Whoever it concerns: ${routed}` : "Whoever it concerns")] : []),
+        ...group("Other agents", "agent", others),
+        ...group("Features", "feature", features));
     }
 
     async function write(about, name, { trace, image, problem } = {}) {

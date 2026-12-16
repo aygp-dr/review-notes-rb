@@ -1,5 +1,5 @@
 #+TITLE: Review notes: a wire spec
-#+PROPERTY: version 0.4.0-draft.2
+#+PROPERTY: version 0.4.0-draft.3
 #+DATE: 2026-12-16
 
 A reviewer looks at a running app in development, writes a note on what they
@@ -75,13 +75,15 @@ Errors are JSON, ={"error": {"message": "..."}}=. Every response has
   ={"spec": "0.3.0", "prefix": "app", "targets": ["dom"], "caps": {...},
   "agents": [{"agent", "features"}], "owner"?, "where": {"params": {name:
   pattern}, "hash"?: pattern}, "identity"?: {"org", "repo", "worktree",
-  "branch"?, "agent"?}}=. =spec= is the version without a draft
+  "branch"?, "agent"?, "operator"?}}=. =spec= is the version without a draft
   suffix. =where= is the app's list (N11), with ="params": {}= when it allows
   none. =targets= includes =pixmap= only when the app has a provider (R3).
   =caps= is the table in C1. =agents= are the current registrations (A2), so
   the page can offer them. =owner= is the server's owner (A9), and absent when
   it has none. =identity= is the checkout the server serves (I1), its branch,
-  and its owner's agent name; absent when the app doesn't know it. With =path=
+  its owner's agent name, and =operator=, the main data dir's owner (A9, P10)
+  when the server is in a linked worktree and that dir has one; absent when
+  the app doesn't know it. With =path=
   in its query, the same route reads notes back (V1).
 - *R2* =POST <base>= takes a note (N1). 201 ={"id", "trace_id", "delivered":
   [agent, ...]}=. =delivered= is empty when the note is unrouted (A5), so the
@@ -501,7 +503,9 @@ works on the files, so it works when the server is down.
   for a note about a feature under way. It triages: it answers the note, or
   routes it (S5, =route ID AGENT=) to the agent building that part, starting a
   worktree and an agent for it first when there is none (which registers as
-  P9 says). =route ID AGENT= is a P command, under A7's lock.
+  P9 says). =route ID AGENT= is a P command, under A7's lock. The route is
+  the operator's answer: a status it wrote after the route would make the note
+  =ack= again, and the new agent's =wait= (P5) would not wake.
 - *P9* An implementation's documentation gives a block for an app's agent
   guide (=AGENTS.md= or its equivalent): run =whoami=; =register= for the
   feature you are given; keep =wait= running; =ack= every note at once, and
@@ -540,11 +544,15 @@ serve. An app MAY build its own from these rules instead.
 - *O9* When the claim has =identity=, it shows it in a corner the whole time it
   is installed: the worktree, branch and agent, the page's overridden flags
   and its build, as text. So the reviewer knows which checkout they are on.
-- *O10* The target's first choice, "whoever it concerns", sends no =for= and
-  names who A3 would pick from what the page knows: the one agent registered
-  for an overridden flag, else the owner if registered, else nobody (A5). The
-  other choices are every registered agent (A2, the main data dir's included in
-  a worktree) and feature; the operator (P10) is one of them.
+- *O10* The target is one plain choice, with the rest folded away. When the
+  claim's =identity= names an =agent=, that agent is the first choice and is
+  selected, labelled with its branch, and it sends ={"agent"}=: a note on a
+  worktree's page is for the agent working there. Otherwise the first choice is
+  "whoever it concerns", which sends no =for= and names who A3 would pick from
+  what the page knows (the one agent registered for an overridden flag, else
+  the owner if registered, else nobody, A5). Next comes the operator
+  (=identity.operator=, P10), for a note that isn't about the work under way.
+  Every other registered agent (A2) and feature follows, in a group of its own.
 - *O3* The note's driver is the page's own runner. With none set, it is
   =human= only after a trusted event with =navigator.webdriver= false, and
   otherwise =unknown=. With no run set, it is =review-<date>=. Every request
@@ -613,6 +621,9 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 - =traces.jsonl= has no archive.
 
 * Changes
+- *0.4.0-draft.3* (2026-12-16): owner's review note. R1's =identity= may
+  name the =operator=; O10 selects the worktree's agent by default, labelled
+  with its branch, offers the operator next, and folds the rest away.
 - *0.4.0-draft.2* (2026-12-16): owner's design (drydock o45). The claim may
   carry the checkout's =identity= (R1), which the overlay shows in a corner
   (O9). The target's default names who A3 would pick (O10). A note can be

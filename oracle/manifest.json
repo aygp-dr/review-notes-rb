@@ -1,6 +1,6 @@
 {
   "spec": "0.4.0",
-  "draft": "0.4.0-draft.2",
+  "draft": "0.4.0-draft.3",
   "base": "/api/feedback",
   "caps": {
     "text": 4000,
