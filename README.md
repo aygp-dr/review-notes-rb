@@ -36,7 +36,26 @@ from the other.
 gem "review-notes", git: "<url>", group: :development
 ```
 
-It needs Ruby 3.3 or later and Rack 3.
+It needs Ruby 3.3 or later and Rack 3. `Bundler.require` loads it by the gem's
+name, so nothing else is needed in a Rails app.
+
+### In Rails
+
+Insert it in `config/environments/development.rb` only, with a data dir inside
+the app, and serve the script from the layout only in development:
+
+```ruby
+config.middleware.use ReviewNotes::Middleware,
+  enabled: true, data_dir: Rails.root.join("tmp/review-notes").to_s, owner: "my-agent"
+```
+
+```erb
+<% if Rails.env.development? %><script src="/review-notes.js" defer></script><% end %>
+```
+
+`bin/rails test` runs in the test environment, so a test of the middleware
+runs with `bin/rails test -e development`. In production the gem isn't loaded
+at all, since it is in the development group.
 
 ## Configure
 
