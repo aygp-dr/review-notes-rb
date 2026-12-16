@@ -32,6 +32,15 @@ the last seal, 0.3.0's, is in its tag. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
 
+## What it looks like
+
+![A demo pet shop page in a development slot. A panel on the right, "Notes on this page", lists three review notes; one reads "the review note should default the For to the agent working on it", followed by its history: ack, wontfix with the agent's reason, a route to the operator, the operator's ack, and fixed with a commit sha. A badge in the bottom-left corner reads "home-page · agent/home-page · home-page · ff home-v2 · 31985e1-dirty".](doc/images/overlay-branch-slot.png)
+
+*Spec 0.4 draft, branch `agent/home-page`.* A demo app's dev server for one
+worktree, with the overlay's notes open. The badge (O9) names the worktree,
+branch, agent, overridden flag and build; each note keeps its whole thread,
+routes included (V2).
+
 ## How it works
 
 Rule ids (E2, W1, A3, ...) are spec.org's.
