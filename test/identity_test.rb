@@ -309,12 +309,41 @@ class IdentityTest < Minitest::Test
 
     assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "root", "branch" => "main", "agent" => "lead" },
                  claim.call(main, owner: "lead"))
-    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "new-save", "branch" => "agent/new-save" },
-                 claim.call(linked)) # no owner, no agent
-    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "spike" }, claim.call(detached))
+    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "new-save", "branch" => "agent/new-save",
+                   "operator" => "lead" },
+                 claim.call(linked)) # no owner, no agent; main's owner is the operator
+    assert_equal({ "org" => "acme", "repo" => "shop", "worktree" => "spike", "operator" => "lead" }, claim.call(detached))
     # the checkout is the checkout, wherever its data dir is
     assert_equal "new-save", claim.call(linked, data_dir: @data_dir)["worktree"]
     assert_nil claim.call(linked, identity: false)
+  end
+
+  # R1's operator: the main data dir's owner (A9, P10), on a worktree's server only.
+  def test_the_claim_names_the_operator_in_a_linked_worktree
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    root_owner = File.join(state_dir("acme", "shop", "root"), "owner.json")
+    server = ->(dir, **options) { ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: dir, env: @env, **options) }
+    identity = ->(app) { JSON.parse(request(app, "GET", "/api/feedback").body)["identity"] }
+
+    on_worktree = server.call(linked, owner: "new-save")
+    assert_nil identity.call(on_worktree)["operator"], "main has no owner yet"
+
+    on_main = server.call(main, owner: "lead")
+    assert_equal "lead", identity.call(on_worktree)["operator"], "read per claim, not at start"
+    refute identity.call(on_main).key?("operator"), "the main checkout's own claim has none"
+
+    File.write(root_owner, JSON.generate({ "owner" => "Not An Agent!", "time" => "x" }))
+    refute identity.call(on_worktree).key?("operator"), "an owner that isn't an agent name"
+    File.write(root_owner, JSON.generate({ "owner" => "coordinator", "time" => "x" }))
+    assert_equal "coordinator", identity.call(on_worktree)["operator"], "a new owner shows without a restart"
+
+    given = { "org" => "a", "repo" => "b", "worktree" => "c" }
+    assert_equal given, identity.call(server.call(linked, identity: given)), "a Hash is sent as given"
+    assert_nil identity.call(server.call(linked, identity: false))
+    outside = File.join(@scratch, "plain")
+    FileUtils.mkdir_p(outside)
+    assert_nil identity.call(server.call(outside))
   end
 
   def test_a_worktree_server_reads_the_main_registrations_and_route_writes_where_the_note_is

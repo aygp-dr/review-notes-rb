@@ -37,7 +37,7 @@ module ReviewNotes
     private
 
     # The claim's identity (R1) and the main data dir (A2) are worked out once,
-    # when the server starts.
+    # when the server starts; identity's operator is read per claim.
     def start
       @store = Store.create(@config.data_dir)
       main = @config.main_data_dir
@@ -182,8 +182,14 @@ module ReviewNotes
                 "agents" => @registry.registrations.first.map { |each| { "agent" => each.agent, "features" => each.features } } }
       claim["owner"] = @config.owner if @config.owner
       claim["where"] = @config.where_claim
-      claim["identity"] = @middleware.identity if @middleware.identity
+      claim["identity"] = claim_identity if @middleware.identity
       [200, claim]
+    end
+
+    # R1: the identity worked out at start, with the operator read now.
+    def claim_identity
+      operator = @config.operator
+      operator ? @middleware.identity.merge("operator" => operator) : @middleware.identity
     end
 
     # V1, after V6's guard. The span holds no query, path or text (V7).

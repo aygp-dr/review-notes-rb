@@ -89,6 +89,15 @@ module ReviewNotes
       self.class.agent_name(raw_agent)
     end
 
+    # A9: the agent the main data dir's owner.json names, when it is an agent
+    # name; nil otherwise. Read from disk each time, never kept (R1's operator).
+    def main_owner
+      named = JSON.parse(File.read(File.join(main_data_dir, "owner.json")))["owner"]
+      named.is_a?(String) && AGENT.match?(named) ? named : nil
+    rescue SystemCallError, JSON::ParserError, TypeError, NoMethodError
+      nil
+    end
+
     def to_h
       { "org" => @org, "repo" => @repo, "worktree" => @worktree, "branch" => @branch, "agent" => agent,
         "data_dir" => data_dir, "main_data_dir" => main_data_dir, "warning" => @warning }
@@ -141,16 +150,9 @@ module ReviewNotes
     # dir's owner.json names (A9), else root; otherwise the branch, else the key.
     def raw_agent
       return @branch.delete_prefix("agent/") if @branch&.start_with?("agent/")
-      return owner || ROOT_KEY unless @linked
+      return main_owner || ROOT_KEY unless @linked
 
       @branch || @worktree
-    end
-
-    def owner
-      named = JSON.parse(File.read(File.join(main_data_dir, "owner.json")))["owner"]
-      named.is_a?(String) && AGENT.match?(named) ? named : nil
-    rescue SystemCallError, JSON::ParserError, TypeError, NoMethodError
-      nil
     end
 
     # I4: another worktree of this repository with the same key.

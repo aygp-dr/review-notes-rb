@@ -214,8 +214,19 @@ choice made here.
   checkout without an owner isn't sent. Outside git the app doesn't know which
   checkout it is, so `identity` is absent rather than I1's `_local/...` key.
   `identity: false` leaves it out; a Hash with `org`, `repo` and `worktree`
-  (strings) and optional `branch` and `agent` is sent as given. Worked out
-  once, so a branch switched while the server runs shows after a restart.
+  (strings) and optional `branch`, `agent` and `operator` is sent as given,
+  with no operator added. Worked out once, so a branch switched while the
+  server runs shows after a restart.
+- **The claim's `identity.operator` (R1, 0.4.0-draft.3).** Present only when
+  the checkout is a linked worktree (I1) and the main data dir (I2, `root`)
+  has an `owner.json` (A9) naming a valid agent name; absent on the main
+  checkout, with no owner, with an owner that isn't an agent name, outside
+  git, and with `identity: false` or a Hash. The main data dir is I2's from
+  the checkout's git, as the rest of `identity` is, whatever `data_dir:` or
+  `main_data_dir:` say. It is read from `owner.json` on every claim and never
+  kept, as registrations are (below): a coordinator that restarts with a new
+  owner shows on a worktree's page without restarting the worktree's server.
+  The cost is one small file read per `GET`.
 - **The main data dir's registrations (A2)** count when the data dir is I2's
   own in a linked worktree, as for the commands, or when `main_data_dir:`
   names one. A missing main data dir has no registrations and is never

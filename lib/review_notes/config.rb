@@ -14,7 +14,8 @@ module ReviewNotes
     # env:          where XDG_STATE_HOME and REVIEW_NOTES_DATA_DIR are read; default ENV
     # owner:        the agent whose checkout this server serves (A9); the claim's identity.agent (R1)
     # identity:     the claim's identity (R1): nil derives it from the checkout's git (I1), false
-    #               leaves it out, a Hash {org, repo, worktree, branch?, agent?} is sent as given
+    #               leaves it out, a Hash {org, repo, worktree, branch?, agent?, operator?} is sent
+    #               as given
     # main_data_dir: whose registrations count too (A2); default the main data dir (I2) when the
     #               data dir is I2's own in a linked worktree, else none
     # prefix:       the app's attribute prefix, <p> in spec.org
@@ -93,6 +94,17 @@ module ReviewNotes
       claimed
     end
 
+    # R1's operator: the main data dir's owner (A9, P10) when the checkout is a
+    # linked worktree, else nil; and nil when identity: is false or a Hash.
+    # Read from owner.json each time, as registrations are (A2), so a new
+    # owner on main shows without a restart.
+    def operator
+      return nil unless @identity_option.nil?
+
+      found = checkout_identity
+      found.in_git? && found.linked? ? found.main_owner : nil
+    end
+
     # R1: the list as the page sees it.
     def where_claim = @where_sources
 
@@ -126,13 +138,15 @@ module ReviewNotes
       raise ArgumentError, "identity is nil, false or a Hash" unless given.is_a?(Hash)
 
       given = given.transform_keys(&:to_s).compact
-      unknown = given.keys - %w[org repo worktree branch agent]
+      unknown = given.keys - %w[org repo worktree branch agent operator]
       raise ArgumentError, "identity has keys R1 doesn't: #{unknown.join(", ")}" unless unknown.empty?
       raise ArgumentError, "identity needs org, repo and worktree" unless (%w[org repo worktree] - given.keys).empty?
       raise ArgumentError, "identity's values are strings" unless given.values.all?(String)
-      raise ArgumentError, "identity's agent must be an agent name" if given["agent"] && !AGENT.match?(given["agent"])
+      %w[agent operator].each do |key|
+        raise ArgumentError, "identity's #{key} must be an agent name" if given[key] && !AGENT.match?(given[key])
+      end
 
-      given.slice("org", "repo", "worktree", "branch", "agent")
+      given.slice("org", "repo", "worktree", "branch", "agent", "operator")
     end
 
     # N11: runner keys are never state, so a list that allows one is refused here,

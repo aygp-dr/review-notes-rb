@@ -309,7 +309,7 @@ overlay's tag in the layout only when it is mounted.
 | `data_dir:` | the checkout's own, below | where notes, inboxes and spans are written |
 | `checkout:` | `Dir.pwd` | the directory whose git identity names the default data dir |
 | `owner:` | none | the agent whose checkout this server serves (A9); the claim's `identity.agent` |
-| `identity:` | from git | the claim's `identity` (R1): `false` leaves it out, a Hash `{org:, repo:, worktree:, branch:, agent:}` is sent as given |
+| `identity:` | from git | the claim's `identity` (R1): `false` leaves it out, a Hash `{org:, repo:, worktree:, branch:, agent:, operator:}` is sent as given |
 | `main_data_dir:` | the main checkout's, in a linked worktree | whose registrations count too (A2) |
 | `prefix:` | `"app"` | the attribute prefix, `<p>` in spec.org |
 | `hosts:` | `[]` | exact host names allowed besides loopback (W1) |
@@ -342,12 +342,21 @@ dir, and `whoami` warns about it.
 ### Which checkout this is: the claim's identity
 
 `GET /api/feedback` carries `identity`, `{org, repo, worktree, branch?,
-agent?}`, for the checkout the server serves (R1), and the overlay shows it in
-a corner (O9) so the reviewer knows which worktree they are looking at. It is
-derived from git when the server starts, from `checkout:` (default
-`Dir.pwd`), whatever `data_dir:` says; `branch` is absent on a detached HEAD
-and `agent` is the `owner:`, absent without one. Outside git it is absent.
-`identity: false` leaves it out; a Hash replaces it.
+agent?, operator?}`, for the checkout the server serves (R1), and the overlay
+shows it in a corner (O9) so the reviewer knows which worktree they are
+looking at. It is derived from git when the server starts, from `checkout:`
+(default `Dir.pwd`), whatever `data_dir:` says; `branch` is absent on a
+detached HEAD and `agent` is the `owner:`, absent without one. `operator` is
+the main checkout's owner (A9, P10), present only on a linked worktree's
+server when the main data dir's `owner.json` names one; it is read on every
+claim, so a new owner on main shows without a restart. Outside git
+`identity` is absent. `identity: false` leaves it out; a Hash replaces it.
+
+The overlay's target follows it (O10): on a worktree's page the `agent` is
+selected by default, labelled with its branch, so a note goes to the agent
+working there; without one the default is "whoever it concerns" (no `for`).
+The `operator` comes next, for a note that isn't about the work under way,
+and every other registered agent and feature is folded into a group below.
 
 ### A server in a linked worktree
 
