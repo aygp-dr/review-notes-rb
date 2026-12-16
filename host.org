@@ -26,7 +26,7 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
 
 * In development (D)
 - *D1* =GET <base>= is a 200 with a JSON claim (R1) whose =spec= is this
-  profile's =spec=. A 204 means the server is installed but off (E2).
+  profile's =spec=, less any draft suffix (as R1 says a claim states it). A 204 means the server is installed but off (E2).
 - *D2* =GET <script>= is a 200 with a JavaScript media type
   (=text/javascript= or =application/javascript=), and its body is
   =overlay/review-notes.js= byte for byte. An app that builds its own overlay
@@ -46,8 +46,9 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
   routes (W6). The gate's traffic is named as G4 says, with a run starting
   =rn-host-=, and it closes the note it files.
 - *D7* The claim carries =identity= (spec R1) for the checkout the server
-  serves, so the overlay shows which checkout this is (O9). Not yet checked by
-  =gates/host.py=: to be added before 0.2.0 is sealed.
+  serves, so the overlay shows which checkout this is (O9): =org=, =repo= and
+  =worktree= non-empty strings, =branch= and =agent= strings when present. A
+  claim without it fails D7.
 
 * In production (X)
 - *X1* Every method of =GET POST PUT PATCH DELETE OPTIONS= on =<base>=,
@@ -82,9 +83,11 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--scr
   path: X3 matches the file name only.
 
 * Changes
-- 0.2.0-draft.1: for spec 0.4.0-draft.2. D7, the claim's =identity=. The
+- 0.2.0-draft.1: for spec 0.4.0-draft.2. D1 compares the claim with the
+  spec's version less its draft suffix, as R1 states a claim's =spec=. D7, the claim's =identity=. The
   overlay shows it (O9) and names its default target (O10), so the overlay no
   longer matches =host-0.1.0='s seal, and =oracle/HOST-SEAL= is gone until 0.2.0.
+  =gates/host.py= checks D7 in dev.
 - 0.1.0: sealed (tag =host-0.1.0=), with 0.1.0-draft.1's rules. First
   passing subject: review-notes-petstore, dev and prod.
 - 0.1.0-draft.1: first draft. D1-D6, X1-X3, H1-H4, for spec 0.3.0.

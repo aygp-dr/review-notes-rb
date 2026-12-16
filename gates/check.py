@@ -40,6 +40,9 @@ NOTE_REQUIRED = {"record", "id", "time", "trace_id", "status", "untrusted", "kin
 RUNNER_KEYS = ("driver", "run", "agent", "gen_ai.agent.name")  # N11: never allowed in where, nor <p>.*
 STATUS_KEYS = {"record", "id", "time", "trace_id", "status", "untrusted", "driver", "sha", "reply", "run", "agent"}
 STATUS_REQUIRED = {"record", "id", "time", "trace_id", "status", "untrusted", "driver"}
+ROUTE_KEYS = {"record", "id", "time", "trace_id", "for", "delivered", "untrusted", "driver", "run", "agent"}
+ROUTE_REQUIRED = {"record", "id", "time", "trace_id", "for", "untrusted", "driver"}
+IDENTITY_REQUIRED, IDENTITY_OPTIONAL = ("org", "repo", "worktree"), ("branch", "agent")
 
 
 class CannotCheck(Exception):
@@ -254,6 +257,9 @@ class Gate:
                     f"the claim's owner is {claim.get('owner')!r}, not an agent name or absent")
         self.expect("R", reply.headers.get("cache-control") == "no-store", "the claim has no Cache-Control: no-store")
         self.read_where_list(claim.get("where"))
+        if "identity" in claim:  # R1: optional, absent when the app doesn't know it; never null
+            self.expect("R1", identity_shaped(claim["identity"]),
+                        f"the claim's identity is {claim['identity']!r}, not {{\"org\", \"repo\", \"worktree\", \"branch\"?, \"agent\"?}} of strings")
 
         probe = self.post(self.body(text=f"rn-check {self.tag} preflight"))
         answer = probe.json() or {}
@@ -769,6 +775,84 @@ class Gate:
         self.expect("A9", isinstance(stored, dict) and stored.get("owner") == owner and utc(stored.get("time")),
                     f"owner.json holds {stored!r}")
 
+    def route(self, note_id, body, headers=None):
+        return self.client.send("POST", f"/{note_id}/route", body, {**self.context(), **(headers or {})})
+
+    def check_route(self):
+        """R6, S5: re-address a note it filed to a second agent (spec.org Changes, 0.4.0-draft.2)."""
+        first, second, nobody = (f"rn-check-{self.tag}-{n}" for n in ("from", "to", "nobody"))
+        self.register(first)
+        self.register(second)
+        page = f"/rn-check-{self.tag}/route"
+        filed = self.post(self.body(path=page, **{"for": {"agent": first}}))
+        note_id = (filed.json() or {}).get("id")
+        if not self.expect("A3", filed.status == 201 and (filed.json() or {}).get("delivered") == [first],
+                           f"a note for {first} got {filed.status} {filed.body[:80]!r}, not 201 delivered to it"):
+            return
+        original = {key: value for key, value in (self.note_record(note_id) or {}).items() if key != "delivered"}
+        self.expect("S1", self.status(note_id, {"status": "ack"}).status == 200, "an ack before the route wasn't taken")
+
+        trace, before = secrets.token_hex(16), len(self.records(note_id))
+        reply = self.route(note_id, {"agent": second}, self.context(trace=trace))
+        answer = reply.json() if isinstance(reply.json(), dict) else {}
+        if not self.expect("R6", reply.status == 200 and answer.get("record") == "route" and answer.get("id") == note_id
+                           and answer.get("for") == {"agent": second},
+                           f"a route to {second} got {reply.status} {reply.body[:120]!r}, not 200 with the route record"):
+            return
+        self.expect("R", reply.headers.get("cache-control") == "no-store", "a route's answer has no Cache-Control: no-store")
+        added = self.records(note_id)[before:]
+        stored = added[-1] if added else {}
+        self.expect("S5", [r.get("record") for r in added] == ["route"], f"a route added {[r.get('record') for r in added]} to feedback.jsonl, not one route")
+        self.expect("R6", stored == answer, "the route's answer isn't the stored record")
+        self.expect("S5", ROUTE_REQUIRED <= set(stored) <= ROUTE_KEYS, f"the route record's keys are {sorted(stored)}")
+        self.expect("S5", stored.get("untrusted") is True and utc(stored.get("time")) and stored.get("trace_id") == trace
+                    and (stored.get("driver"), stored.get("run")) == ("ops", self.run) and stored.get("delivered", [second]) == [second],
+                    f"the route record isn't what was sent: {stored}")
+        self.expect("S5", self.note_record(note_id) == {**original, "delivered": [first]}, "the route edited the note's record")
+        moved = self.in_inbox(self.inbox(second), note_id)
+        self.expect("S5", moved == [{**original, "for": {"agent": second}}],
+                    f"{second}'s inbox has {len(moved)} lines for the note, not its record with the new for and no delivered")
+        self.expect("S5", self.in_inbox(self.inbox(first), note_id) == [original], f"{first}'s inbox lost the note's original line")
+
+        answer = self.read_notes(page)
+        note = next((n for n in answer["notes"] if n.get("id") == note_id), None)
+        if self.expect("V1", note, "the routed note isn't read back on its path"):
+            history = note.get("history") if isinstance(note.get("history"), list) else []
+            self.expect("V2" if "for" not in note else "S5", note.get("for") == {"agent": second},
+                        f"read back, the routed note is for {note.get('for', 'nobody: no for')!r}, not {second}")
+            self.expect("S2", note.get("status") == "open", f"read back, an ack'ed note routed since is {note.get('status')!r}, not open")
+            self.expect("V2", history and history[-1] == shown_history([stored])[0] and history == shown_history(self.records(note_id)),
+                        f"read back, the history is {history!r}, not its records with the route last")
+
+        self.status(note_id, {"status": "reopened"})
+        reopened = {agent: [r for r in self.in_inbox(self.inbox(agent), note_id, "status") if r.get("status") == "reopened"]
+                    for agent in (first, second)}
+        self.expect("S5", (len(reopened[first]), len(reopened[second])) == (0, 1),
+                    f"reopened after a route reached {first} {len(reopened[first])} times and {second} {len(reopened[second])}, not {second} once")
+
+        before = len(self.records())
+        for target, body, expected, why in (("fb-" + "0" * 16, {"agent": second}, 404, "an unknown id"),
+                                            ("fb-xyz", {"agent": second}, 404, "an id that isn't valid"),
+                                            (note_id, {"agent": nobody}, 400, "an agent that isn't registered"),
+                                            (note_id, {"agent": "Bad Name"}, 400, "an agent name with a space"),
+                                            (note_id, {"agent": "../x"}, 400, "an agent name that is a path"),
+                                            (note_id, {"agent": ["x"]}, 400, "an agent that isn't a string"),
+                                            (note_id, {}, 400, "no agent")):
+            reply = self.route(target, body)
+            if self.expect("R6", reply.status == expected, f"a route with {why} got {reply.status}, not {expected}"):
+                error = reply.json().get("error") if isinstance(reply.json(), dict) else None
+                self.expect("R", isinstance(error, dict) and isinstance(error.get("message"), str),
+                            f"a route with {why}: the {expected} isn't {{\"error\": {{\"message\"}}}}")
+        self.expect("R6", len(self.records()) == before, "a refused route was stored")
+        before = len(self.records())
+        for headers, expected, rule in (({"Host": "evil.example"}, 421, "W1"), ({"Origin": "http://evil.example"}, 403, "W2"),
+                                        ({"Content-Type": "text/plain"}, 415, "W3")):
+            reply = self.route(note_id, {"agent": second}, headers)
+            self.expect(rule, reply.status == expected, f"a route with {headers} got {reply.status}, not {expected}")
+        self.expect("W5", len(self.records()) == before, "a route refused by W was stored")
+        self.unregister(first)
+        self.unregister(second)
+
     def check_statuses(self, note_id, agent, missing, unrouted):
         if not note_id:
             return
@@ -843,11 +927,11 @@ class Gate:
         self.expect("V1", ids(answer) == [answered] and answer.get("total") == 1, f"a read gave {len(ids(answer))} notes, not the one on exactly that path")
         note = next((n for n in answer["notes"] if n.get("id") == answered), {})
         stored = self.note_record(answered) or {}
-        self.expect("V2", set(note) == {"id", "time", "kind", "text", "status", "history"}, f"a note read back has the keys {sorted(note)}")
+        self.expect("V2", set(note) == {"id", "time", "kind", "text", "status", "for", "history"}, f"a note read back has the keys {sorted(note)}")
         self.expect("V2", all(note.get(key) == stored.get(key) for key in ("time", "kind", "text")) and note.get("status") == "fixed",
                     f"a note read back isn't the stored one with its current status ({note.get('status')!r})")
-        history = [{key: record[key] for key in ("status", "time", "sha", "reply", "agent") if key in record}
-                   for record in self.records(answered) if record.get("record") == "status"]
+        self.expect("V2", note.get("for") == stored.get("for"), f"a note read back has for {note.get('for')!r}, not its target {stored.get('for')!r}")
+        history = shown_history(self.records(answered))
         self.expect("V2", note.get("history") == history, "a note's history isn't its status records in order, with only their shown keys")
 
         unseen = f"/rn-check-{secrets.token_hex(8)}-unseen"
@@ -965,7 +1049,7 @@ class Gate:
         self.preflight()
         try:
             for check in (self.check_guard, self.check_routes, self.check_note, self.check_fields, self.check_ran, self.check_where, self.check_limits,
-                          self.check_snapshot, self.check_routing, self.check_owner, self.check_read, self.check_concurrent, self.check_off, self.check_files):
+                          self.check_snapshot, self.check_routing, self.check_owner, self.check_route, self.check_read, self.check_concurrent, self.check_off, self.check_files):
                 try:
                     check()
                 except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:
@@ -978,6 +1062,25 @@ class Gate:
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def identity_shaped(identity):
+    """R1's identity (I1): org, repo and worktree are non-empty strings; branch and agent, when there, are strings."""
+    return (isinstance(identity, dict) and set(identity) <= {*IDENTITY_REQUIRED, *IDENTITY_OPTIONAL}
+            and all(isinstance(identity.get(key), str) and identity[key] for key in IDENTITY_REQUIRED)
+            and all(isinstance(identity[key], str) for key in IDENTITY_OPTIONAL if key in identity))
+
+
+def shown_history(records):
+    """V2: a note's status and route records in order, each with only the keys it shows."""
+    shown = []
+    for record in records:
+        if record.get("record") == "status":
+            shown.append({key: record[key] for key in ("status", "time", "sha", "reply", "agent") if key in record})
+        elif record.get("record") == "route":
+            shown.append({"route": (record.get("for") or {}).get("agent"), "time": record.get("time"),
+                          **({"agent": record["agent"]} if "agent" in record else {})})
+    return shown
 
 
 def utc(value):

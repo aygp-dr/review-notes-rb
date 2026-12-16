@@ -79,6 +79,10 @@ class Host:
             spec = "0.2.0" if "old spec" in self.faults else self.gate.SPEC
             claim = {"spec": spec, "prefix": "app", "targets": ["dom"], "caps": {}, "agents": [],
                      "where": {"params": {}}}
+            if "no identity" not in self.faults:
+                claim["identity"] = {"org": "jwalsh", "repo": "pets", "worktree": "root", "branch": "main", "agent": "root"}
+            if "identity without a repo" in self.faults:
+                del claim["identity"]["repo"]
             return 200, "application/json", json.dumps(claim).encode()
         if path == BASE and method == "POST":
             note_id = f"fb-{secrets.token_hex(8)}"
@@ -149,6 +153,8 @@ LIARS = [
     ("any host", "dev", "D5", ""),
     ("form token", "dev", "D6", "D4"),
     ("status refused", "dev", "D6", ""),
+    ("no identity", "dev", "D7", ""),
+    ("identity without a repo", "dev", "D7", ""),
     ("off in prod", "prod", "X1", ""),
     ("on in prod", "prod", "X1", ""),
     ("partly mounted", "prod", "X1", ""),
