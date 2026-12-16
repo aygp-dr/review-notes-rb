@@ -23,8 +23,17 @@
 
   const setting = (name) => {
     const value = window.reviewNotes?.[name];
-    try { return typeof value === "function" ? value() : value; } catch { return undefined; }
+    try { if (value !== undefined) return typeof value === "function" ? value() : value; } catch { return undefined; }
+    return name === "flags" ? metaFlags() : undefined;
   };
+
+  /** O11: the page's flags from <meta name="review-notes-flags">, when its script sets none. */
+  function metaFlags() {
+    try {
+      const parsed = JSON.parse(document.querySelector('meta[name="review-notes-flags"]')?.content || "null");
+      return parsed && typeof parsed === "object" ? parsed : undefined;
+    } catch { return undefined; }
+  }
 
   // --- O3: every request says who made it, on which trace
 

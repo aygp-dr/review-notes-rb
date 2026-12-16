@@ -1,5 +1,5 @@
 #+TITLE: Review notes: a wire spec
-#+PROPERTY: version 0.4.0-draft.3
+#+PROPERTY: version 0.4.0-draft.4
 #+DATE: 2026-12-16
 
 A reviewer looks at a running app in development, writes a note on what they
@@ -94,7 +94,7 @@ Errors are JSON, ={"error": {"message": "..."}}=. Every response has
   that trace's). 404 when there is none, which is always the case for an app
   with no pixmap provider. 400 for a bad =trace= or parameter.
 - *R4* =POST <base>/<id>= takes a status (S1). 200 with the status record;
-  404 for an id that isn't known or isn't valid.
+  404 for an id that isn't known or isn't valid; 409 when S6 refuses it.
 - *R5* Any other method on these routes is a 405, and any other path under the
   base is a 404.
 - *R6* =POST <base>/<id>/route= takes ={"agent"}= and re-addresses the note
@@ -160,9 +160,12 @@ Errors are JSON, ={"error": {"message": "..."}}=. Every response has
   =<id>-annotated.png=. Only a server-made id is ever part of a file name.
   For =pixmap=, the base is the image the reviewer drew on. The page sends
   its capture request and its note on one trace, and the server keeps
-  (*pins*) the last 32 captures it served, by that trace, in memory. A note
+  (*pins*) the last 32 captures it served, by that trace, in the data dir
+  (=<data dir>/pins/=), so that every process serving the data dir sees them:
+  a server with several workers may take the capture in one and the note in
+  another. A note
   uses a pin only when its =about_trace= and =pixmap= match the capture's.
-  With no pin, for example after a restart, it uses what the provider returns
+  With no pin, for example when the pin was dropped, it uses what the provider returns
   now. =capture= on the record says which:
   - =trace= or =latest=: pinned, and R3's =X-Capture-Source=;
   - =trace=: not pinned, but the provider returned the screen for =about_trace=;
@@ -317,6 +320,12 @@ replaced by the app's own configuration or by =REVIEW_NOTES_DATA_DIR= and
 - *I4* Two linked worktrees with one directory name share a key, and so a data
   dir. =whoami= (P7) says so when =git worktree list= shows another worktree
   with the same name; it is a warning, not an error.
+- *I6* An implementation gives the app the identity it derived, through its
+  own API (a function or an object, as its language does): =org=, =repo=,
+  =worktree=, branch, agent, data dir and main data dir, as =whoami= (P7)
+  prints them. So an app keys its own per-checkout state (a database, a log)
+  on the same key, rather than deriving it again. The gate can't see an API;
+  each implementation tests it.
 - *I5* The identity says nothing about ports. A port registry MAY use
   =<org>/<repo>/<worktree>= as a label; a port derived from it by hashing
   would collide, so the port still comes from the registry or the app.
@@ -344,6 +353,16 @@ replaced by the app's own configuration or by =REVIEW_NOTES_DATA_DIR= and
   note's =delivered=, or to =_unrouted= if that is empty. Otherwise an agent
   following its inbox would never learn that its fix was rejected. The other
   statuses go to =feedback.jsonl= only. A6 applies to the write.
+- *S6* After a route, until the note is routed again, a status whose runner
+  names an agent (=gen_ai.agent.name=, T) other than the route's =for.agent= is
+  refused: R4 answers 409 and writes nothing, and =status= (P1) exits 1, saying
+  who the note is for and that =route= is how to send it elsewhere. A status
+  with no agent named is the reviewer's, and is always taken. Refused rather
+  than reported: the mistake it stops (an operator routes a note, then acks
+  it, and the new agent's =wait= never wakes) is made at the moment of
+  writing, and a later report would find it only after the agent had missed
+  the note. The agent name is a label and proves nothing (V2); this guards
+  against slips, not against a liar.
 - *S5* A *route* re-addresses a note: ={"record": "route", "id", "time",
   "trace_id", "for": {"agent"}, "delivered": [agent]?, "untrusted": true,
   "driver", "run"?, "agent"?}=. It is a record of its own, not a status: a
@@ -469,7 +488,8 @@ works on the files, so it works when the server is down.
   notes with their current status, where =--open= means waiting on the agent.
   =status ID STATUS [--sha S] [--reply R]= records one, as S1-S4 and T2 say
   (the S4 inbox write included), under A7's lock, with the runner and =TRACEPARENT= from the environment and no =http.*=
-  attributes. Every command takes =--data-dir=, by default I2's, and
+  attributes; with no agent in the runner, =status= names I3's agent, so S6
+  knows who is writing. Every command takes =--data-dir=, by default I2's, and
   =--agent= where it names one, by default I3's. In a linked worktree,
   =register= also writes the same registration, with the inbox in its own data
   dir, to the main data dir, so a note filed on the main checkout's server with
@@ -541,6 +561,15 @@ serve. An app MAY build its own from these rules instead.
   features as the target, preselects nothing that the server wouldn't choose
   itself, says who the server's owner is, and shows =delivered=, or that nobody
   received the note.
+- *O11* A page tells the overlay its flags with one element in its =<head>=:
+  =<meta name="review-notes-flags" content="...">=, whose content is JSON,
+  ={"flags": {key: variant}, "overridden": [key]}=, as N4 defines them. A
+  =meta= element is data, not script, so it needs no inline script under a
+  strict =script-src=, and it can be checked over HTTP. The overlay sends
+  them as the note's =flags= and =flags_overridden=. =window.reviewNotes.flags=,
+  with the same value, still wins when the page's own script sets it. How an
+  app lets a reviewer change its flags (a query parameter, a settings page) is
+  the app's choice; the spec says only how the page reports them.
 - *O9* When the claim has =identity=, it shows it in a corner the whole time it
   is installed: the worktree, branch and agent, the page's overridden flags
   and its build, as text. So the reviewer knows which checkout they are on.
@@ -621,6 +650,11 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 - =traces.jsonl= has no archive.
 
 * Changes
+- *0.4.0-draft.4* (2026-12-16): owner's decision (drydock o46). After a
+  route only the routed agent, or the reviewer, writes a status (S6; R4 409).
+  The app gets the derived identity through the implementation's API (I6).
+  Image pins live in the data dir, so several workers share them (N9). A page
+  reports its flags in a =review-notes-flags= meta element (O11).
 - *0.4.0-draft.3* (2026-12-16): owner's review note. R1's =identity= may
   name the =operator=; O10 selects the worktree's agent by default, labelled
   with its branch, offers the operator next, and folds the rest away.
