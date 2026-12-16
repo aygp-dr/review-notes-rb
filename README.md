@@ -240,7 +240,8 @@ gem install --local review-notes-0.3.0.gem
 The release is built and checked with `gmake package package-check`: the
 gem's files are the gemspec's and nothing else, the leak scan finds nothing in
 them, the sealed copies match `oracle/SEAL` and `oracle/HOST-SEAL` (a draft
-spec has no `oracle/SEAL`, and the check prints `oracle/SEAL: absent (draft)`),
+has no seal, and the check prints `oracle/SEAL: absent (draft)` or the same for
+`oracle/HOST-SEAL`),
 it installs and loads, and loading it, or its gemspec, defines nothing global
 outside `ReviewNotes`. `gmake release VERSION=x.y.z` runs `gmake check` and
 those, then tags and makes the GitHub release. There is no target that
@@ -253,7 +254,7 @@ gem, so it isn't loaded.
 ### Check an app
 
 `gates/host.py` checks an app that installs the gem, from outside, over HTTP
-(the host-app profile, `host.org`, sealed as host-0.1.0). Run the app in each
+(the host-app profile, `host.org`, 0.2.0-draft.1; the last seal is the tag host-0.1.0). Run the app in each
 mode on loopback, then:
 
 ```sh
