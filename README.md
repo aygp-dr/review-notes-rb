@@ -142,13 +142,36 @@ sequenceDiagram
 
 ## Install
 
+It isn't on rubygems. It needs Ruby 3.3 or later and Rack 3, and belongs in
+the development group only.
+
+From git, pinned to a release tag:
+
 ```ruby
 # Gemfile
-gem "review-notes", git: "<url>", group: :development
+group :development do
+  gem "review-notes", git: "https://github.com/aygp-dr/review-notes-rb.git", tag: "v0.3.0"
+end
 ```
 
-It needs Ruby 3.3 or later and Rack 3. `Bundler.require` loads it by the gem's
-name, so nothing else is needed in a Rails app.
+From a release: each GitHub release has the `.gem` and a `SHA256SUMS`.
+
+```sh
+gh release download v0.3.0 --repo aygp-dr/review-notes-rb
+shasum -a 256 -c SHA256SUMS
+gem install --local review-notes-0.3.0.gem
+```
+
+`Bundler.require` loads it by the gem's name, so nothing else is needed in a
+Rails app.
+
+The release is built and checked with `gmake package package-check`: the
+gem's files are the gemspec's and nothing else, the leak scan finds nothing in
+them, the sealed copies match `oracle/SEAL` and `oracle/HOST-SEAL`, it installs
+and loads, and loading it, or its gemspec, defines nothing global outside
+`ReviewNotes`. `gmake release VERSION=x.y.z` runs `gmake check` and those, then
+tags and makes the GitHub release. There is no target that publishes to
+rubygems.
 
 ### In Rails
 
