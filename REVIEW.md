@@ -46,7 +46,18 @@ request first and the response last. The README's Rails line,
 Static, Executor, Runtime, MethodOverride, RequestId, Cookies, Session,
 Rack::Head, ETag, TempfileReaper. What that does, each ran unless marked:
 
-- **Important (bug, present at 5213b67): the off response is one frozen
+- **Fixed on agent/off-204.** `Middleware#off` now builds a new Array,
+  headers Hash and body for every off request; the `OFF` constant is gone.
+  Test: `test/off_response_test.rb` (`OffResponseTest`): with `enabled:
+  false`, GET, HEAD and POST under the base, two requests each, wrapped in
+  `Rack::Lint`, in `Rack::TempfileReaper` plus `Rack::Head`, and in a
+  middleware that sets a header with `||=` as `Rack::Runtime` does; each
+  must be a 204 with no body and only its own header. Ran: on the old code
+  it fails (`LintError: response is frozen`, `FrozenError`, and the second
+  request carrying the first one's header); a shared but unfrozen Array
+  still fails the header test. Not re-run after the fix: the Rails app. The
+  finding as recorded:
+  **Important (bug, present at 5213b67): the off response is one frozen
   Array shared by every request.** `OFF = [204, {...}, [].freeze].freeze`
   (`middleware.rb:10`), returned as is at `:25`. Rack's SPEC requires a
   non-frozen Array, and middlewares above it assign into it:
