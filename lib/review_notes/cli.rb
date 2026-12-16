@@ -12,26 +12,30 @@ module ReviewNotes
   class CLI
     USAGE = <<~TEXT
       usage: review-notes COMMAND [options]   (every command takes --data-dir DIR or --app NAME)
-        register AGENT [--feature F]... [--inbox PATH]
-        unregister AGENT
+        whoami [--json]                             org, repo, worktree, branch, agent, data dirs (I)
+        register [AGENT] [--feature F]... [--inbox PATH]
+        unregister [AGENT]
         list [--agent A] [--feature F] [--open] [--all] [--json]
         status ID STATUS [--sha S] [--reply R]      runner from BAGGAGE, trace from TRACEPARENT
-        wait --agent A [--timeout S] [--all]        exit 0 with notes, 3 on timeout
-        report
+        wait [--agent A] [--timeout S] [--all]      exit 0 with notes, 3 on timeout
+        report [--all]                              --all: every worktree's data dir, then totals
         archive --closed-before TIME
+      AGENT defaults to I3's (or REVIEW_NOTES_AGENT), the data dir to I2's (or REVIEW_NOTES_DATA_DIR).
         serve [--port P] [--off] [--owner A] [--pixmap-demo] [--where-param NAME=PATTERN]... [--where-hash PATTERN] [--build-sha S]
     TEXT
 
     class Usage < StandardError; end
 
-    def self.start(argv, out: $stdout, err: $stderr, env: ENV)
-      new(out, err, env).run(argv.dup)
+    # dir: the checkout whose git identity gives the defaults (I).
+    def self.start(argv, out: $stdout, err: $stderr, env: ENV, dir: Dir.pwd)
+      new(out, err, env, dir).run(argv.dup)
     end
 
-    def initialize(out, err, env)
+    def initialize(out, err, env, dir)
       @out = out
       @err = err
       @env = env
+      @dir = dir
     end
 
     def run(argv)
@@ -39,12 +43,13 @@ module ReviewNotes
       options = parse_options(argv)
       @prefix = options.fetch(:prefix, "app")
       case command
+      when "whoami" then whoami(options)
       when "register" then register(argv, options)
       when "unregister" then unregister(argv)
       when "list" then list(options)
       when "status" then status(argv, options)
       when "wait" then wait(options)
-      when "report" then report
+      when "report" then options[:all] ? report_all(options) : report
       when "archive" then archive(options)
       when "serve" then serve(options)
       else raise Usage, "unknown command #{command.inspect}"
@@ -80,30 +85,86 @@ module ReviewNotes
         parser.on("--where-hash PATTERN") { |value| options[:where_hash] = value }
         parser.on("--build-sha S") { |value| options[:build_sha] = value }
       end.parse!(argv)
-      @data_dir = Config.new(app_name: options.fetch(:app, "app"),
-                             data_dir: options[:data_dir] || @env["REVIEW_NOTES_DATA_DIR"]).data_dir
-      @store = Store.new(@data_dir)
+      resolve_data_dirs(options)
       options
+    end
+
+    # P1, I2: --data-dir, then REVIEW_NOTES_DATA_DIR, then --app's 0.3 path, then
+    # the checkout's own. Only the last reads two dirs: in a linked worktree, its
+    # own and the main data dir (P1, P5), own first.
+    def resolve_data_dirs(options)
+      given = options[:data_dir] || (@env["REVIEW_NOTES_DATA_DIR"].to_s.empty? ? nil : @env["REVIEW_NOTES_DATA_DIR"])
+      dirs = if given
+               [given]
+             elsif options[:app]
+               raise Usage, "--app must match [A-Za-z0-9._-]+" unless options[:app].match?(/\A[A-Za-z0-9._-]+\z/)
+
+               [File.join(Identity.state_home(@env), "review-notes", options[:app])]
+             else
+               identity.linked? ? [identity.data_dir, identity.main_data_dir] : [identity.data_dir]
+             end
+      @stores = dirs.map { |dir| Store.new(dir) }
+      @store = @stores.first
+      @data_dir = @store.root
+    end
+
+    def identity
+      @identity ||= Identity.detect(dir: @dir, env: @env)
+    end
+
+    # The main data dir's store, when this checkout reads two.
+    def main_store = @stores[1]
+
+    # P1, I3: the agent a command names when it isn't given.
+    def default_agent
+      agent = identity.agent
+      raise Usage, "REVIEW_NOTES_AGENT must be #{AGENT.source}" unless AGENT.match?(agent)
+
+      agent
+    end
+
+    # --- P7: changes nothing.
+
+    def whoami(options)
+      facts = identity.to_h.merge("agent" => default_agent, "data_dir" => @data_dir)
+      if options[:json]
+        @out.puts(ReviewNotes.safe_json(facts, pretty: true))
+      else
+        facts.each { |key, value| @out.puts("#{key.ljust(14)}#{value.nil? ? "-" : value}") unless key == "warning" && value.nil? }
+      end
+      0
     end
 
     # --- P1
 
+    # In a linked worktree the same registration goes to the main data dir too,
+    # with the inbox in this worktree's own data dir, so a note filed on the main
+    # checkout's server reaches it (A3 rule 3).
     def register(argv, options)
-      agent = argv.shift.to_s
+      agent = argv.shift || default_agent
       raise Usage, "an agent name is #{AGENT.source}" unless AGENT.match?(agent)
       raise Usage, "a feature is #{FEATURE.source}" unless options[:features].all? { |feature| FEATURE.match?(feature) }
       raise Usage, "--inbox is an absolute path" if options[:inbox] && !options[:inbox].start_with?("/")
 
       @store.register(agent, features: options[:features], inbox: options[:inbox])
-      @out.puts("registered #{agent}")
+      if main_store
+        inbox = options[:inbox] || @store.default_inbox(agent)
+        @store.make_dirs(@store.path("inbox")) unless options[:inbox] # A4: the parent must exist
+        main_store.register(agent, features: options[:features], inbox: inbox)
+      end
+      @out.puts("registered #{agent} in #{@stores.map(&:root).join(" and ")}")
       0
     end
 
     def unregister(argv)
-      agent = argv.shift.to_s
+      agent = argv.shift || default_agent
       raise Usage, "an agent name is #{AGENT.source}" unless AGENT.match?(agent)
 
-      @store.locked { FileUtils.rm_f(@store.path("agents", "#{agent}.json")) }
+      @stores.each do |store|
+        next unless File.directory?(store.root)
+
+        store.locked { FileUtils.rm_f(store.path("agents", "#{agent}.json")) }
+      end
       @out.puts("unregistered #{agent}")
       0
     end
@@ -124,6 +185,7 @@ module ReviewNotes
       raise Usage, "status ID STATUS" unless note_id && status
 
       request = Statuses.parse({ "status" => status, "sha" => options[:sha], "reply" => options[:reply] }.compact)
+      store = holding(note_id) # P5: the data dir that holds the note
       trace_id, parent = Trace.parse(@env["TRACEPARENT"])
       runner = Trace.runner(@env["BAGGAGE"], @prefix)
       span = Span.new(name: SPAN_NAMES["status"], trace_id: trace_id || Trace.new_trace_id, parent_span_id: parent,
@@ -131,7 +193,7 @@ module ReviewNotes
       span.attributes.merge!("#{@prefix}.feedback.id" => note_id, "#{@prefix}.feedback.status" => status,
                              "#{@prefix}.driver" => runner.fetch("driver", "unknown"))
       begin
-        record = Statuses.append(@store, note_id, request, trace_id: span.trace_id, runner: runner)
+        record = Statuses.append(store, note_id, request, trace_id: span.trace_id, runner: runner)
         @out.puts(ReviewNotes.json_line(record))
         0
       rescue Refusal => refusal
@@ -140,7 +202,7 @@ module ReviewNotes
         1
       ensure
         failed = span.attributes.key?("#{@prefix}.feedback.problem")
-        @store.append(@store.traces_path, span.to_h(failed ? "ERROR" : "OK")) if File.directory?(@data_dir)
+        store.append(store.traces_path, span.to_h(failed ? "ERROR" : "OK")) if File.directory?(store.root)
       end
     rescue Refusal => refusal # S1: the request itself was refused
       @err.puts(refusal.message)
@@ -149,9 +211,12 @@ module ReviewNotes
 
     # --- P5: wakes an agent when there is something for it. Writes nothing.
 
-    def wait(options)
-      raise Usage, "wait needs --agent" unless options[:agent]
+    def holding(note_id)
+      readable_stores.find { |store| store.note_record(note_id) } || @store
+    end
 
+    def wait(options)
+      options = options.merge(agent: options[:agent] || default_agent)
       deadline = options[:timeout] && Process.clock_gettime(Process::CLOCK_MONOTONIC) + options[:timeout]
       loop do
         fresh = selected(options).select { |view| %w[open reopened].include?(view.status) }
@@ -168,10 +233,39 @@ module ReviewNotes
     # --- P2, P3
 
     def report
-      views, = @store.notes
-      registrations, skipped = @store.registrations
+      problems, = report_on(@store, readable_stores)
+      problems.empty? ? 0 : 1
+    end
+
+    # P8: every data dir under <org>/<repo>/, each reported, then the totals.
+    def report_all(options)
+      raise Usage, "report --all reads every data dir under I2's; it takes no --data-dir or --app" if options[:data_dir] || options[:app]
+
+      base = identity.repo_dir
+      keys = File.directory?(base) ? Dir.children(base).select { |key| File.directory?(File.join(base, key)) } : []
+      keys = keys.sort_by { |key| [key == Identity::ROOT_KEY ? 0 : 1, key] }
+      totals = { problems: [], people: [], automated: [] }
+      stores = keys.map { |key| Store.new(File.join(base, key)) }
+      stores.each do |store|
+        @out.puts("== #{File.basename(store.root)}: #{store.root}")
+        problems, people, automated = report_on(store, stores)
+        totals[:problems].concat(problems)
+        totals[:people].concat(people)
+        totals[:automated].concat(automated)
+      end
+      @out.puts("== all #{keys.size} data dirs under #{base}")
+      @out.puts("notes: #{counts(totals[:people])}; automation, counted apart: #{counts(totals[:automated])}; " \
+                "problems: #{totals[:problems].size}")
+      totals[:problems].empty? ? 0 : 1
+    end
+
+    # peers: the other data dirs whose notes may be in this one's inboxes (P1:
+    # a worktree's inbox gets the main data dir's notes too).
+    def report_on(store, peers)
+      views, = store.notes
+      registrations, skipped = store.registrations
       people, automated = views.partition { |view| !view.automated? }
-      @out.puts("owner: #{owner_name || "none"}")
+      @out.puts("owner: #{owner_name(store) || "none"}")
       @out.puts("notes: #{counts(people)}; automation, counted apart: #{counts(automated)}")
       by_agent = Hash.new { |hash, key| hash[key] = [] }
       people.each { |view| (view.delivered.empty? ? ["(unrouted)"] : view.delivered).each { |agent| by_agent[agent] << view } }
@@ -184,13 +278,13 @@ module ReviewNotes
         @out.puts("  feature #{feature}: #{counts(notes)}") if feature
       end
 
-      problems = problems(views, skipped)
+      problems = problems(store, views, skipped, peers)
       problems.each { |problem| @out.puts("problem: #{problem}") }
-      problems.empty? ? 0 : 1
+      [problems, people, automated]
     end
 
-    def owner_name
-      JSON.parse(File.read(@store.path("owner.json")))["owner"]
+    def owner_name(store)
+      JSON.parse(File.read(store.path("owner.json")))["owner"]
     rescue SystemCallError, JSON::ParserError
       nil
     end
@@ -200,14 +294,14 @@ module ReviewNotes
       tally.empty? ? "none" : tally.sort.map { |status, count| "#{status} #{count}" }.join(", ")
     end
 
-    def problems(views, skipped)
+    def problems(store, views, skipped, peers)
       problems = []
       views.each do |view|
         problems << "#{view.id} is unrouted and waiting on an agent" if view.delivered.empty? && view.waiting_on_agent?
       end
       skipped.each { |file, why| problems << "registration #{file} was skipped: #{why}" }
 
-      spans = @store.lines(@store.traces_path)
+      spans = store.lines(store.traces_path)
       problems << "traces.jsonl has #{spans.count(nil)} lines that aren't JSON" if spans.include?(nil)
       traced = spans.compact.to_set { |span| span["trace_id"] }
       noted = spans.compact.select { |span| span["name"] == SPAN_NAMES["note"] }.to_set { |span| span["trace_id"] }
@@ -217,25 +311,42 @@ module ReviewNotes
         problems << "#{view.id} has no #{SPAN_NAMES["note"]} span" unless noted.include?(view.record["trace_id"])
       end
 
-      broken = @store.lines(@store.feedback_path).count(nil)
+      broken = store.lines(store.feedback_path).count(nil)
       problems << "feedback.jsonl has #{broken} lines that aren't JSON" if broken.positive?
-      known = views.to_set(&:id) | archived_ids
-      inboxes.each do |inbox|
-        lines = @store.lines(inbox)
+      known = views.to_set(&:id) | archived_ids(store)
+      peers.each { |peer| known |= note_ids(peer) unless peer.root == store.root }
+      inboxes(store).each do |inbox|
+        known_here = known | inbox_home_ids(store, inbox)
+        lines = store.lines(inbox)
         problems << "#{File.basename(inbox)} has #{lines.count(nil)} lines that aren't JSON" if lines.include?(nil)
-        strays = lines.compact.map { |line| line["id"] }.reject { |note_id| known.include?(note_id) }.uniq
+        strays = lines.compact.map { |line| line["id"] }.reject { |note_id| known_here.include?(note_id) }.uniq
         strays.each { |note_id| problems << "#{File.basename(inbox)} holds #{note_id}, which isn't in feedback.jsonl" }
       end
       problems
     end
 
-    def inboxes
-      registered = @store.registrations.first.map(&:inbox)
-      (Dir.glob(@store.path("inbox", "*.jsonl")) + registered).uniq.select { |inbox| File.file?(inbox) }
+    def inboxes(store)
+      registered = store.registrations.first.map(&:inbox)
+      (Dir.glob(store.path("inbox", "*.jsonl")) + registered).uniq.select { |inbox| File.file?(inbox) }
     end
 
-    def archived_ids
-      Dir.glob(@store.path("archive", "*.jsonl")).flat_map { |file| @store.lines(file).compact.map { |line| line["id"] } }.to_set
+    # A registered inbox in another data dir's inbox/ holds that dir's notes too.
+    def inbox_home_ids(store, inbox)
+      home = File.dirname(File.dirname(inbox))
+      return Set.new if File.basename(File.dirname(inbox)) != "inbox" || home == store.root
+      return Set.new unless File.file?(File.join(home, "feedback.jsonl"))
+
+      note_ids(Store.new(home))
+    end
+
+    def note_ids(store)
+      return Set.new unless File.directory?(store.root)
+
+      store.notes.first.to_set(&:id) | archived_ids(store)
+    end
+
+    def archived_ids(store)
+      Dir.glob(store.path("archive", "*.jsonl")).flat_map { |file| store.lines(file).compact.map { |line| line["id"] } }.to_set
     end
 
     # --- P6
@@ -317,10 +428,23 @@ module ReviewNotes
 
     # --- shared by list and wait
 
+    # P5: in a linked worktree, its own data dir and the main one, own first; a
+    # dir that doesn't exist yet holds nothing.
+    def readable_stores
+      @stores.size > 1 ? @stores.select { |store| File.directory?(store.root) } : @stores
+    end
+
+    # Oldest first across the dirs it reads.
+    def all_views
+      return @store.notes.first if @stores.size == 1
+
+      readable_stores.flat_map { |store| store.notes.first }.each_with_index
+                     .sort_by { |view, index| [view.record["time"].to_s, index] }.map(&:first)
+    end
+
     # P1, P3: --agent is a note delivered to it or naming it; --feature names it.
     def selected(options)
-      views, = @store.notes
-      views.select do |view|
+      all_views.select do |view|
         (options[:all] || !view.automated?) &&
           (options[:agent].nil? || view.delivered.include?(options[:agent]) || view.record.dig("for", "agent") == options[:agent]) &&
           (options[:features].empty? || options[:features].include?(view.record.dig("for", "feature")))

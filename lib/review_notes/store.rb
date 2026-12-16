@@ -29,10 +29,20 @@ module ReviewNotes
     end
 
     # V5: the data dir is created when the server starts, and never again.
+    # I2: mode 700, and so is any parent this creates.
     def self.create(root)
       store = new(root)
-      FileUtils.mkdir_p([store.root, store.path("inbox"), store.path("feedback")])
+      store.make_dirs(store.root, store.path("inbox"), store.path("feedback"))
       store
+    end
+
+    def make_dirs(*dirs)
+      dirs.each do |dir|
+        next if File.directory?(dir)
+
+        FileUtils.mkdir_p(dir, mode: 0o700)
+        File.chmod(0o700, dir)
+      end
     end
 
     def path(*parts) = File.join(@root, *parts)
@@ -129,7 +139,7 @@ module ReviewNotes
       entry = { "agent" => agent, "features" => features }
       entry["inbox"] = inbox if inbox
       entry["registered_at"] = ReviewNotes.now
-      FileUtils.mkdir_p(path("agents"))
+      make_dirs(@root, path("agents"))
       locked { write_atomically(path("agents", "#{agent}.json"), entry) }
     end
 

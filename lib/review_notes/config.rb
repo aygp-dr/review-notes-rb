@@ -3,12 +3,14 @@
 module ReviewNotes
   # The app's own configuration. Nothing in a request reads or changes it (E1, A9).
   class Config
-    attr_reader :enabled, :app_name, :data_dir, :owner, :prefix, :base, :hosts,
+    attr_reader :enabled, :app_name, :owner, :prefix, :base, :hosts,
                 :pixmap, :build_sha, :service_name, :overlay_path, :span_writer
 
     # enabled:      exactly true turns review notes on (E1); anything else is off
-    # app_name:     names the default data dir and the spans' service
-    # data_dir:     default ${XDG_STATE_HOME:-~/.local/state}/review-notes/<app_name>
+    # app_name:     names the spans' service ("app"); given, the data dir is review-notes/<app_name> as before
+    # data_dir:     default REVIEW_NOTES_DATA_DIR, else I2's, from the checkout's git identity
+    # checkout:     the directory whose git identity names the default data dir (I1); default Dir.pwd
+    # env:          where XDG_STATE_HOME and REVIEW_NOTES_DATA_DIR are read; default ENV
     # owner:        the agent whose checkout this server serves (A9)
     # prefix:       the app's attribute prefix, <p> in spec.org
     # hosts:        exact host names allowed besides loopback (W1)
@@ -17,14 +19,17 @@ module ReviewNotes
     # build_sha:    the build this server is serving (N8), or nil
     # span_writer:  ->(span_hash) {}; default appends to <data_dir>/traces.jsonl (T)
     # overlay_path: where the app serves overlay/review-notes.js while enabled
-    def initialize(enabled: false, app_name: "app", data_dir: nil, owner: nil, prefix: "app", base: BASE,
+    def initialize(enabled: false, app_name: nil, data_dir: nil, owner: nil, prefix: "app", base: BASE,
                    hosts: [], where: {}, pixmap: nil, build_sha: nil, span_writer: nil,
-                   service_name: nil, overlay_path: "/review-notes.js")
+                   service_name: nil, overlay_path: "/review-notes.js", checkout: nil, env: ENV)
       @enabled = enabled.equal?(true)
-      @app_name = app_name.to_s
+      @named_app = !app_name.nil?
+      @app_name = (app_name || "app").to_s
       raise ArgumentError, "app_name must match [A-Za-z0-9._-]+" unless @app_name.match?(/\A[A-Za-z0-9._-]+\z/)
 
-      @data_dir = File.expand_path(data_dir || default_data_dir)
+      @given_data_dir = data_dir
+      @checkout = checkout
+      @env = env
       @owner = owner
       raise ArgumentError, "owner must be an agent name" unless owner.nil? || AGENT.match?(owner)
 
@@ -39,6 +44,18 @@ module ReviewNotes
       @where_sources = where_list(where)
       @where_params = @where_sources.fetch("params").transform_values { |source| whole(source) }
       @where_hash = @where_sources.key?("hash") ? whole(@where_sources["hash"]) : nil
+    end
+
+    # Worked out when first asked, so an app that is off never runs git.
+    def data_dir
+      @data_dir ||= File.expand_path(@given_data_dir || default_data_dir)
+    end
+
+    # The checkout's identity (I1-I4), or nil when the data dir doesn't come from it.
+    def identity
+      return nil if @given_data_dir || !@env["REVIEW_NOTES_DATA_DIR"].to_s.empty? || @named_app
+
+      @identity ||= Identity.detect(dir: @checkout || Dir.pwd, env: @env)
     end
 
     # R1: the list as the page sees it.
@@ -57,10 +74,14 @@ module ReviewNotes
 
     private
 
+    # data_dir: wins, then REVIEW_NOTES_DATA_DIR, then an app_name: given (the
+    # 0.3 path, kept), then I2's per-checkout dir.
     def default_data_dir
-      state = ENV.fetch("XDG_STATE_HOME", "")
-      state = File.join(Dir.home, ".local", "state") if state.empty?
-      File.join(state, "review-notes", @app_name)
+      from_env = @env["REVIEW_NOTES_DATA_DIR"].to_s
+      return from_env unless from_env.empty?
+      return File.join(Identity.state_home(@env), "review-notes", @app_name) if @named_app
+
+      identity.data_dir
     end
 
     # N11: runner keys are never state, so a list that allows one is refused here,

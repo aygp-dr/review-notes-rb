@@ -1,7 +1,8 @@
 # Where spec.org leaves a choice, and what this implementation chose
 
-spec.org is sealed 0.3.0 and copied in unchanged. Each entry names the rule,
-the question, and the choice made here.
+spec.org is 0.4.0-draft.1 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
+tag) and copied in unchanged. Each entry names the rule, the question, and the
+choice made here.
 
 ## Routes and the guard
 
@@ -68,7 +69,81 @@ the question, and the choice made here.
 - **A reopening to an agent no longer registered (S4)** goes to that agent's
   default inbox.
 
+## Where its files are, by default (I)
+
+- **`app_name:` and I2.** `app_name:` still names the spans' service (default
+  `app`). Given explicitly, without `data_dir:`, it keeps 0.3's data dir,
+  `${XDG_STATE_HOME:-~/.local/state}/review-notes/<app_name>`, so an app
+  configured for 0.3 writes where it did; that is the app's own configuration
+  replacing the default, which I allows. Not given, the data dir is I2's. The
+  order is `data_dir:`, then `REVIEW_NOTES_DATA_DIR`, then `app_name:`, then
+  I2. The CLI's `--app NAME` is the same 0.3 path; `--data-dir` comes first.
+- **Which checkout the middleware is in.** The app's working directory when
+  the middleware is built (`Dir.pwd`, the app root under Rails and rackup);
+  `checkout:` names another. The data dir is worked out when first needed, so
+  an app that is off never runs git.
+- **Two dirs only with I2's own.** A linked worktree reads and registers in
+  the main data dir (P1, P5) only when its data dir is I2's default. With
+  `--data-dir`, `REVIEW_NOTES_DATA_DIR` or `--app`, a command reads and
+  writes that one dir: nothing says where that checkout's main dir would be.
+- **org and repo for a linked worktree** come from the main checkout: the
+  `origin` remote is shared, and the ghq and `_local` fallbacks read the
+  main checkout's path (the parent of `--git-common-dir` when that is a
+  `.git`), so every worktree of a repo has the same `<org>/<repo>`. A remote
+  URL with fewer than two path parts (`host:repo.git`) falls through to the
+  ghq path, then `_local`. In an scp-form URL the path is what follows the
+  first `:`; in a `scheme://` URL, what follows the host.
+- **Linked or main.** A checkout is linked when `--git-dir` and
+  `--git-common-dir` differ, which is I1's test for the main checkout (its
+  common dir is its own `.git`) and also covers worktrees of a bare repo.
+- **Cutting to 64 or 48** can leave a dot or dash at the end; it is dropped
+  after the cut too, so no part or agent name ends with one.
+- **Unicode** is replaced one character (not byte) at a time: `wörk` is
+  `w-rk`. Runs of `-` in a key are kept (I1 doesn't collapse them); in an
+  agent name they are collapsed (I3).
+- **The owner for I3** is read from the main data dir's `owner.json` (A9),
+  which the main checkout's server writes when it starts; the CLI has no other
+  way to know the app's configuration. `REVIEW_NOTES_AGENT` replaces I3's
+  name, and must already be an agent name (exit 2 otherwise).
+- **I4** compares keys, not directory names: two worktrees whose names are
+  made safe to the same key warn, and so does a linked worktree named `root`,
+  whose key is the main checkout's.
+- **Mode 700 (I2)** applies to each directory the gem creates for a data dir,
+  parents under `review-notes/` included, whether the dir is I2's or given.
+
 ## The command (P)
+
+- **`--agent` defaults (P1).** `register`, `unregister` and `wait` name an
+  agent, so they default to I3's. `list --agent` is a filter, and `list`
+  without it still lists every note.
+- **`register` in a linked worktree** writes its own dir's registration as
+  0.3 did (with `--inbox` if given) and the same features to the main data
+  dir with the inbox `--inbox` or else its own default inbox, whose
+  `inbox/` directory it creates (A4: a missing parent is a failed delivery).
+- **`list` and `wait` over two dirs** print the notes oldest first by `time`;
+  a tie (same millisecond) puts the worktree's own first. A dir that doesn't
+  exist yet holds nothing. `wait` looks again every second, inside P5's 2.
+- **`status` over two dirs** writes the status, its span and any S4 inbox
+  line to the dir that holds the note, the worktree's own first; an id in
+  neither is a 404 (exit 1).
+- **`report` without `--all`** reports the one data dir. Its stray-inbox
+  check (P2) knows the notes of the other dir the command reads, and of the
+  data dir a registered inbox lives in, since P1 one inbox gets notes
+  from two dirs.
+- **`report --all` (P8)** reads every directory under I2's
+  `<state>/review-notes/<org>/<repo>/`, `root` first and then by name, prints
+  `== <key>: <dir>` and that dir's report, then `== all N data dirs under
+  <dir>` and a totals line: counts by status, automation apart, and the number
+  of problems. It exits 1 if any dir has a problem. `--data-dir` or `--app`
+  with `--all` is bad usage (2); `REVIEW_NOTES_DATA_DIR` names one dir, so
+  `--all` ignores it.
+- **`whoami` (P7)** prints `org`, `repo`, `worktree`, `branch` (`-` when
+  detached), `agent`, `data_dir` and `main_data_dir`, one to a line, and
+  `warning` only when there is one; `--json` prints all eight keys, `null`
+  for none. `agent` and `data_dir` are what the other commands would use,
+  overrides included; `main_data_dir` is always I2's. It creates nothing.
+- **`archive`** works on the one data dir it is given or derives, never on
+  the main data dir from a worktree.
 
 - **Runner and trace for `status` (P1)** come from `BAGGAGE` and `TRACEPARENT`
   in the environment, the W3C names for environment carriers. Its span has no

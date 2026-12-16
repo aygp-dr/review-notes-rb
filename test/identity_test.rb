@@ -1,0 +1,317 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+# I1-I4, and P1, P5, P7, P8 where they depend on them: temporary git repos and
+# worktrees, and a scratch XDG_STATE_HOME, never the real one.
+class IdentityTest < Minitest::Test
+  include ReviewNotesTest
+
+  Identity = ReviewNotes::Identity
+  GIT_ENV = { "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1" }.freeze
+
+  def setup
+    super
+    @scratch = File.realpath(Dir.mktmpdir("review-notes-identity-"))
+    @state = File.join(@scratch, "state")
+    @env = { "XDG_STATE_HOME" => @state }
+    @saved_env = GIT_ENV.keys.to_h { |key| [key, ENV.fetch(key, nil)] }
+    ENV.update(GIT_ENV) # the git the code runs reads no user config
+  end
+
+  def teardown
+    @saved_env.each { |key, value| ENV[key] = value }
+    FileUtils.rm_rf(@scratch)
+    super
+  end
+
+  def git(dir, *args)
+    out, status = Open3.capture2e(GIT_ENV, "git", "-C", dir, *args)
+    assert status.success?, "git #{args.join(" ")}: #{out}"
+    out
+  end
+
+  def make_repo(path, remote: "https://example.com/acme/shop.git")
+    FileUtils.mkdir_p(path)
+    git(path, "init", "-q", "-b", "main")
+    git(path, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "start")
+    git(path, "remote", "add", "origin", remote) if remote
+    path
+  end
+
+  def add_worktree(main, path, branch: nil)
+    branch ? git(main, "worktree", "add", "-q", "-b", branch, path) : git(main, "worktree", "add", "-q", "--detach", path)
+    path
+  end
+
+  def who(dir, env: {}) = Identity.detect(dir: dir, env: @env.merge(env))
+
+  def run_cli(dir, *argv, env: {})
+    out = StringIO.new
+    err = StringIO.new
+    code = ReviewNotes::CLI.start(argv, out: out, err: err, env: @env.merge(env), dir: dir)
+    [code, out.string, err.string]
+  end
+
+  def state_dir(*parts) = File.join(@state, "review-notes", *parts)
+
+  # --- I1, I2
+
+  def test_main_and_linked_worktree_keys
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "shop-wt", "new-save"), branch: "agent/new-save")
+
+    root = who(main)
+    assert_equal %w[acme shop root], [root.org, root.repo, root.worktree]
+    refute root.linked?
+    assert_equal state_dir("acme", "shop", "root"), root.data_dir
+    assert_equal root.data_dir, root.main_data_dir
+
+    worktree = who(linked)
+    assert_equal %w[acme shop new-save], [worktree.org, worktree.repo, worktree.worktree]
+    assert worktree.linked?
+    assert_equal state_dir("acme", "shop", "new-save"), worktree.data_dir
+    assert_equal state_dir("acme", "shop", "root"), worktree.main_data_dir
+    assert_equal "agent/new-save", worktree.branch
+
+    # the key is the directory, not the branch
+    git(linked, "checkout", "-q", "-b", "renamed-branch")
+    assert_equal "new-save", who(linked).worktree
+    refute File.exist?(@state), "reading the identity writes nothing"
+  end
+
+  def test_remote_url_forms
+    assert_equal %w[acme shop], Identity.from_remote("https://example.com/acme/shop.git")
+    assert_equal %w[acme shop], Identity.from_remote("https://example.com/acme/shop")
+    assert_equal %w[acme shop], Identity.from_remote("git@example.com:acme/shop.git")
+    assert_equal %w[acme shop], Identity.from_remote("ssh://git@example.com:2222/acme/shop.git")
+    assert_equal %w[group shop], Identity.from_remote("https://example.com/top/group/shop.git/")
+    assert_equal %w[git shop], Identity.from_remote("/srv/git/shop.git")
+    assert_nil Identity.from_remote("git@example.com:shop.git")
+    assert_nil Identity.from_remote("")
+
+    scp = who(make_repo(File.join(@scratch, "a", "checkout"), remote: "git@example.com:acme/shop.git"))
+    assert_equal %w[acme shop], [scp.org, scp.repo]
+
+    none = who(make_repo(File.join(@scratch, "b", "plain-dir"), remote: nil))
+    assert_equal %w[_local plain-dir root], [none.org, none.repo, none.worktree]
+
+    ghq = who(make_repo(File.join(@scratch, "ghq", "example.com", "some-org", "some-repo"), remote: nil))
+    assert_equal %w[some-org some-repo], [ghq.org, ghq.repo]
+    ghq_linked = who(add_worktree(File.join(@scratch, "ghq", "example.com", "some-org", "some-repo"),
+                                  File.join(@scratch, "elsewhere", "task-1"), branch: "agent/task-1"))
+    assert_equal %w[some-org some-repo task-1], [ghq_linked.org, ghq_linked.repo, ghq_linked.worktree]
+
+    outside = File.join(@scratch, "not-git")
+    FileUtils.mkdir_p(outside)
+    loose = who(outside)
+    assert_equal %w[_local not-git root], [loose.org, loose.repo, loose.worktree]
+  end
+
+  def test_hostile_names_are_made_safe
+    assert_equal "_", Identity.safe("..")
+    assert_equal "_", Identity.safe(".")
+    assert_equal "_", Identity.safe("")
+    assert_equal "_", Identity.safe("/")
+    assert_equal "etc", Identity.safe("../../etc")
+    assert_equal "a-b", Identity.safe("a/b")
+    assert_equal "w-rk-tree", Identity.safe("wörk tree")
+    assert_equal "x", Identity.safe("-.x.-")
+    assert_equal "a" * 64, Identity.safe("a" * 100)
+    assert_equal "a" * 63, Identity.safe("#{"a" * 63}.bbb") # no edge dot left by the cut
+
+    climbing = who(make_repo(File.join(@scratch, "c", "shop"), remote: "https://example.com/../.."))
+    assert_equal %w[_ _], [climbing.org, climbing.repo]
+    assert climbing.data_dir.start_with?("#{state_dir}/")
+
+    main = make_repo(File.join(@scratch, "d", "shop"))
+    odd = who(add_worktree(main, File.join(@scratch, "d", "..wörk tree"), branch: "agent/x"))
+    assert_equal "w-rk-tree", odd.worktree
+    assert_equal state_dir("acme", "shop", "w-rk-tree"), odd.data_dir
+    long = who(add_worktree(main, File.join(@scratch, "d", "w" * 80), branch: "agent/y"))
+    assert_equal 64, long.worktree.size
+  end
+
+  # --- I3
+
+  def test_agent_names
+    assert_equal "fix-thing", Identity.agent_name("Fix_Thing")
+    assert_equal "a-b", Identity.agent_name("--a//b--")
+    assert_equal "agent", Identity.agent_name("---")
+    assert_equal 48, Identity.agent_name("x" * 60).size
+    assert_equal "x" * 47, Identity.agent_name("#{"x" * 47}-yyy")
+
+    main = make_repo(File.join(@scratch, "shop"))
+    assert_equal "root", who(main).agent
+    FileUtils.mkdir_p(state_dir("acme", "shop", "root"))
+    File.write(state_dir("acme", "shop", "root", "owner.json"), JSON.generate("owner" => "lead", "time" => "t"))
+    assert_equal "lead", who(main).agent # the server's owner (A9)
+    git(main, "checkout", "-q", "-b", "agent/On_Main")
+    assert_equal "on-main", who(main).agent # agent/<task> comes first
+
+    assert_equal "new-save", who(add_worktree(main, File.join(@scratch, "w1"), branch: "agent/new-save")).agent
+    assert_equal "feature-dark-mode", who(add_worktree(main, File.join(@scratch, "w2"), branch: "feature/Dark.Mode")).agent
+    detached = who(add_worktree(main, File.join(@scratch, "Spike 3")))
+    assert_nil detached.branch
+    assert_equal ["Spike-3", "spike-3"], [detached.worktree, detached.agent]
+    assert_equal "chosen", who(main, env: { "REVIEW_NOTES_AGENT" => "chosen" }).agent
+  end
+
+  # --- I4, P7
+
+  def test_same_name_worktrees_warn
+    main = make_repo(File.join(@scratch, "shop"))
+    first = add_worktree(main, File.join(@scratch, "one", "dup"), branch: "agent/a")
+    second = add_worktree(main, File.join(@scratch, "two", "dup"), branch: "agent/b")
+    alone = add_worktree(main, File.join(@scratch, "three", "solo"), branch: "agent/c")
+    assert_match(/another worktree has the key dup/, who(first).warning)
+    assert_includes who(second).warning, File.join(@scratch, "one", "dup")
+    assert_nil who(alone).warning
+    assert_nil who(main).warning
+
+    rooted = add_worktree(main, File.join(@scratch, "four", "root"), branch: "agent/d")
+    assert_match(/key root/, who(rooted).warning) # a linked worktree named root shares the main data dir
+
+    code, out, = run_cli(first, "whoami", "--json")
+    assert_equal 0, code
+    facts = JSON.parse(out)
+    assert_equal %w[org repo worktree branch agent data_dir main_data_dir warning], facts.keys
+    assert_equal ["acme", "shop", "dup", "agent/a", "a"], facts.values_at(*%w[org repo worktree branch agent])
+    assert_match(/key dup/, facts["warning"])
+    code, out, = run_cli(alone, "whoami")
+    assert_equal 0, code
+    assert_match(/^worktree\s+solo$/, out)
+    assert_match(/^main_data_dir\s+#{Regexp.escape(state_dir("acme", "shop", "root"))}$/, out)
+    refute_match(/warning/, out)
+    refute File.exist?(@state), "whoami changes nothing"
+    assert_equal 2, run_cli(alone, "whoami", env: { "REVIEW_NOTES_AGENT" => "Not Valid" }).first
+  end
+
+  # --- P1: register and unregister in both dirs
+
+  def test_register_in_a_linked_worktree_writes_both_dirs
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    own = state_dir("acme", "shop", "new-save")
+    root = state_dir("acme", "shop", "root")
+
+    assert_equal 0, run_cli(linked, "register", "--feature", "new-save").first
+    mine = JSON.parse(File.read(File.join(own, "agents", "new-save.json")))
+    theirs = JSON.parse(File.read(File.join(root, "agents", "new-save.json")))
+    assert_equal ["new-save", ["new-save"]], mine.values_at("agent", "features")
+    refute mine.key?("inbox")
+    assert_equal File.join(own, "inbox", "new-save.jsonl"), theirs["inbox"]
+    assert File.directory?(File.join(own, "inbox"))
+    assert_equal 0o700, File.stat(own).mode & 0o777
+    assert_equal 0o700, File.stat(root).mode & 0o777
+
+    # A3 rule 3: a note filed on the main checkout's server, the flag overridden, reaches the worktree's inbox
+    server = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: @env)
+    assert_equal root, server.config.data_dir
+    filed = file_note(server, flags: { "new-save" => "on" }, flags_overridden: ["new-save"])
+    assert_equal ["new-save"], filed["delivered"]
+    assert_equal [filed["id"]], lines(File.join(own, "inbox", "new-save.jsonl")).map { |line| line["id"] }
+
+    assert_equal 0, run_cli(linked, "unregister").first
+    refute File.exist?(File.join(own, "agents", "new-save.json"))
+    refute File.exist?(File.join(root, "agents", "new-save.json"))
+
+    # in the main checkout there is one dir
+    assert_equal 0, run_cli(main, "register", "lead").first
+    assert File.exist?(File.join(root, "agents", "lead.json"))
+    refute File.exist?(File.join(own, "agents", "lead.json"))
+  end
+
+  # --- P5: list, wait and status over both dirs
+
+  def test_wait_wakes_on_a_note_in_the_main_dir
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    run_cli(linked, "register", "--feature", "new-save")
+    server = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: @env)
+
+    assert_equal [3, ""], run_cli(linked, "wait", "--timeout", "0.2").first(2)
+    waiter = Thread.new { run_cli(linked, "wait", "--timeout", "10") }
+    sleep 0.3
+    note_id = file_note(server, for: { "agent" => "new-save" })["id"]
+    code, out, = waiter.value
+    assert_equal [0, [note_id]], [code, JSON.parse(out).map { |each| each["id"] }]
+  end
+
+  def test_status_writes_to_the_dir_holding_the_note_and_list_reads_both
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    run_cli(linked, "register")
+    own = state_dir("acme", "shop", "new-save")
+    root = state_dir("acme", "shop", "root")
+    on_main = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: @env)
+    on_worktree = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: linked, env: @env)
+    assert_equal own, on_worktree.config.data_dir
+    from_main = file_note(on_main, for: { "agent" => "new-save" })["id"]
+    sleep 0.005 # times are to the millisecond; a tie keeps the worktree's own first
+    from_own = file_note(on_worktree, for: { "agent" => "new-save" })["id"]
+
+    listed = JSON.parse(run_cli(linked, "list", "--agent", "new-save", "--json")[1]).map { |each| each["id"] }
+    assert_equal [from_main, from_own], listed # oldest first, across both
+
+    assert_equal 0, run_cli(linked, "status", from_main, "ack").first
+    statuses = lines(File.join(root, "feedback.jsonl")).select { |line| line["record"] == "status" }
+    assert_equal [[from_main, "ack"]], statuses.map { |line| line.values_at("id", "status") }
+    refute(lines(File.join(own, "feedback.jsonl")).any? { |line| line["record"] == "status" })
+    assert(lines(File.join(root, "traces.jsonl")).any? { |span| span["name"] == "review.feedback.status" })
+
+    assert_equal 0, run_cli(linked, "status", from_own, "fixed", "--sha", "abc1234").first
+    assert(lines(File.join(own, "feedback.jsonl")).any? { |line| line["record"] == "status" && line["id"] == from_own })
+    assert_equal 1, run_cli(linked, "status", "fb-0000000000000000", "ack").first
+    assert_equal 3, run_cli(linked, "wait", "--timeout", "0.2").first
+  end
+
+  # --- P8
+
+  def test_report_all_reads_every_worktree
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    run_cli(linked, "register")
+    on_main = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: @env, owner: "lead")
+    on_worktree = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: linked, env: @env)
+    first = file_note(on_main, for: { "agent" => "new-save" })["id"]
+    file_note(on_worktree, for: { "agent" => "new-save" })
+    run_cli(linked, "status", first, "ack")
+
+    code, out, = run_cli(linked, "report", "--all")
+    assert_equal 0, code, out
+    sections = out.lines.grep(/\A== /).map(&:chomp)
+    assert_equal ["== root: #{state_dir("acme", "shop", "root")}", "== new-save: #{state_dir("acme", "shop", "new-save")}",
+                  "== all 2 data dirs under #{state_dir("acme", "shop")}"], sections
+    assert_includes out, "owner: lead"
+    assert_match(/^notes: ack 1, open 1; automation, counted apart: none; problems: 0$/, out)
+    # an inbox shared by two dirs (P1) is no problem for either dir's own report
+    assert_equal 0, run_cli(main, "report").first
+    assert_equal 0, run_cli(linked, "report").first
+
+    file_note(on_worktree, for: { "agent" => "nobody" }) # unrouted, waiting on an agent
+    code, out, = run_cli(main, "report", "--all")
+    assert_equal 1, code
+    assert_match(/problems: 1$/, out)
+    assert_equal 2, run_cli(main, "report", "--all", "--data-dir", @data_dir).first
+  end
+
+  # --- overrides: the app's own options and the environment (I)
+
+  def test_overrides
+    main = make_repo(File.join(@scratch, "shop"))
+    base = ->(**options) { ReviewNotes::Config.new(checkout: main, env: @env, **options) }
+    assert_equal state_dir("acme", "shop", "root"), base.call.data_dir
+    assert_equal state_dir("shop-app"), base.call(app_name: "shop-app").data_dir # the 0.3 path, kept
+    assert_equal "app", base.call.app_name
+    assert_equal @data_dir, base.call(data_dir: @data_dir, app_name: "x").data_dir
+    from_env = ReviewNotes::Config.new(checkout: main, env: @env.merge("REVIEW_NOTES_DATA_DIR" => @data_dir))
+    assert_equal @data_dir, from_env.data_dir
+    assert_nil from_env.identity
+
+    code, out, = run_cli(main, "register", "--feature", "f", env: { "REVIEW_NOTES_DATA_DIR" => @data_dir, "REVIEW_NOTES_AGENT" => "picked" })
+    assert_equal 0, code, out
+    assert File.exist?(File.join(@data_dir, "agents", "picked.json"))
+    refute File.exist?(@state)
+  end
+end
