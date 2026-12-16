@@ -13,7 +13,6 @@ module ReviewNotes
     def initialize(app, **options)
       @app = app
       @config = Config.new(**options)
-      @pins = Pins.new
       start if @config.enabled
     end
 
@@ -40,6 +39,7 @@ module ReviewNotes
     # when the server starts; identity's operator is read per claim.
     def start
       @store = Store.create(@config.data_dir)
+      @pins = Pins.new(@store) # N9: in the data dir, shared by every process serving it
       main = @config.main_data_dir
       @registry = Registry.new(@store, main && Store.new(main))
       @identity = @config.claim_identity

@@ -49,7 +49,8 @@ choice made here.
 - **`capture` when the provider says `trace` but the note has no
   `about_trace`** is `now`: nothing says which trace it is the screen for.
 - **Pins (N9)** are keyed by the capture request's trace; a second capture on
-  the same trace replaces the first.
+  the same trace replaces the first. Where they are kept: below, under
+  0.4.0-draft.4.
 - **`where` patterns (N11).** A pattern with `(?` or a back-reference
   (`\1`-`\9`, `\k`) is refused when the server starts; other syntax is trusted
   to mean the same in JavaScript and Ruby. Patterns match the whole value.
@@ -297,3 +298,31 @@ choice made here.
 - **An invalid `REVIEW_NOTES_AGENT`** raises `ArgumentError`, as the
   commands refuse it (exit 2), rather than handing the app a name no agent
   can have.
+
+## Pins in the data dir (N9, 0.4.0-draft.4)
+
+- **Layout.** `<data dir>/pins/` (mode 700, created by the first capture)
+  holds two files a pin, `<name>.png` and `<name>.json`
+  (`{trace_id, about_trace, params, source}`). `<name>` is the time in
+  nanoseconds, 20 digits, then 8 random hex digits: made by the server, never
+  from the request, and sorting by name sorts by time. The trace ids are in
+  the JSON, not the name, since a request's `traceparent` chooses them.
+- **Written whole.** Each file is written to a temporary name (mode 600) and
+  renamed, the image first; the `.json` makes it a pin, so a reader never
+  finds a pin without its image. Dropping one removes the `.json` first.
+- **Under A7's lock.** Adding (with the replacement and the trim to the last
+  32) and finding both take the data dir's lock, as every other write does,
+  so a worker never reads a pin another is replacing. A find reads only the
+  small `.json` files and the one image it uses.
+- **The last 32 by time** are the 32 newest names across every process; the
+  clocks are one machine's. Files in `pins/` that aren't a pin's are left
+  alone and don't count.
+- **Not archived or reported.** `archive` (P6) and `report` don't look at
+  `pins/`; a pin is a cache of what the reviewer saw, and the note's own base
+  image is copied to `feedback/` when the note is filed. Pins survive a
+  restart now, so "no pin" (N9) means dropped, never restarted.
+- **Proved across processes** in `test/pins_test.rb`: two Ruby processes,
+  each with its own middleware on one data dir and a provider that answers
+  differently; the capture in one, the note in the other, and the note's
+  `capture` and base image are the first process's. Puma isn't a dependency,
+  so the processes aren't puma workers.

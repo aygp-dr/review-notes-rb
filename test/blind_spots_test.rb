@@ -33,11 +33,19 @@ class BlindSpotsTest < Minitest::Test
     refute_includes File.read(File.join(@data_dir, "traces.jsonl")), mark
   end
 
-  def test_n9_keeps_only_the_last_32_captures
-    pins = ReviewNotes::Pins.new
-    33.times { |n| pins.add("trace-#{n}", "about", {}, "png", "latest") }
+  def test_n9_keeps_only_the_last_32_captures_in_the_data_dir
+    pins = ReviewNotes::Pins.new(ReviewNotes::Store.create(@data_dir))
+    33.times { |n| pins.add("trace-#{n}", "about", {}, "png #{n}", "latest") }
     assert_nil pins.find("trace-0", "about", {})
-    refute_nil pins.find("trace-32", "about", {})
+    assert_equal "png 32", pins.find("trace-32", "about", {}).image
     refute_nil pins.find("trace-1", "about", {})
+    assert_equal 32 * 2, Dir.children(File.join(@data_dir, "pins")).size # a .json and a .png each
+
+    # a second capture on one trace replaces the first; a new Pins on the dir sees the same
+    pins.add("trace-5", "about", { "w" => "1" }, "again", "trace")
+    again = ReviewNotes::Pins.new(ReviewNotes::Store.new(@data_dir))
+    assert_nil again.find("trace-5", "about", {})
+    assert_equal %w[again trace], again.find("trace-5", "about", { "w" => "1" }).to_a.values_at(3, 4)
+    assert_equal 32 * 2, Dir.children(File.join(@data_dir, "pins")).size
   end
 end
