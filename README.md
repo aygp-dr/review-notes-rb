@@ -1,12 +1,12 @@
 # review-notes (Ruby)
 
-Reference implementation of the review-notes spec 0.4.0-draft.2 (spec.org, copied in), for review; not maintained.
+Reference implementation of the review-notes spec 0.4.0-draft.4 (spec.org, copied in), for review; not maintained.
 
 ## What it is
 
 A reviewer looks at a running app in development and writes a note on what
 they see; the agent building that feature receives it in an inbox, answers it,
-and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.2) is
+and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.4) is
 the language-neutral contract. This gem implements it as Rack middleware, with
 no Rails dependency, for development only:
 
@@ -25,7 +25,7 @@ It is off unless the app's own configuration says `enabled: true`, exactly
 nothing in a request can turn it on.
 
 spec.org, `oracle/`, `gates/` and `overlay/` are copies of the spec's
-0.4.0-draft.2 files and are never edited here. A draft has no `oracle/SEAL`;
+0.4.0-draft.4 files and are never edited here. A draft has no `oracle/SEAL`;
 the last seal, 0.3.0's, is in its tag. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
@@ -268,7 +268,7 @@ gem, so it isn't loaded.
 ### Check an app
 
 `gates/host.py` checks an app that installs the gem, from outside, over HTTP
-(the host-app profile, `host.org`, 0.2.0-draft.1; the last seal is the tag host-0.1.0). Run the app in each
+(the host-app profile, `host.org`, 0.2.0-draft.2; the last seal is the tag host-0.1.0). Run the app in each
 mode on loopback, then:
 
 ```sh
@@ -417,6 +417,41 @@ elsewhere. A status naming no agent is the reviewer's and is always taken.
 (I3, or `REVIEW_NOTES_AGENT`), so this needs no configuration: an operator
 that routes a note and then acks it by habit is stopped before the new
 agent's `wait` misses it.
+
+### The page's flags: a meta element
+
+A page tells the overlay which feature flags it rendered with by one element
+in its `<head>` (O11), whose content is JSON, `{"flags": {key: variant},
+"overridden": [key]}`, keys and variants as N4 defines them
+(`[A-Za-z0-9._-]{1,64}`, every overridden key in `flags`):
+
+```html
+<meta name="review-notes-flags" content='{"flags":{"checkout.v2":"on","banner":"blue"},"overridden":["banner"]}'>
+```
+
+The overlay sends them as the note's `flags` and `flags_overridden`. A meta
+element is data, not script, so it needs no inline script under a strict
+`script-src`, and `gates/host.py` can check it over HTTP (D8). A page whose
+own script sets `window.reviewNotes.flags` still wins. In a Rails layout,
+next to the overlay's tag, with whatever the app's flag client reports:
+
+```erb
+<% if Rails.configuration.x.review_notes == true %>
+  <%= tag.meta name: "review-notes-flags",
+               content: json_escape({ flags: current_flags, overridden: overridden_flag_keys }.to_json) %>
+<% end %>
+```
+
+`current_flags` (a Hash of key to variant) and `overridden_flag_keys` (the
+keys this request changed) are the app's own helpers; the gem has none.
+`tag.meta` escapes the attribute, and `json_escape` keeps `<`, `>` and `&`
+out of it as `\u` escapes, which is still the same JSON. The server needs
+nothing more: the note's flags are checked as N4 says, whoever sent them.
+
+How a reviewer changes a flag (a `?ff=banner:red` query parameter, a cookie,
+a settings page) is the app's choice, not the gem's: the gem reads no
+parameter and evaluates no flag. The page only reports what it rendered with,
+and which of those the reviewer overrode.
 
 ## The agent's commands
 

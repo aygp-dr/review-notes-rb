@@ -1,6 +1,6 @@
 # Where spec.org leaves a choice, and what this implementation chose
 
-spec.org is 0.4.0-draft.2 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
+spec.org is 0.4.0-draft.4 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
 tag) and copied in unchanged. Each entry names the rule, the question, and the
 choice made here.
 
@@ -326,3 +326,13 @@ choice made here.
   differently; the capture in one, the note in the other, and the note's
   `capture` and base image are the first process's. Puma isn't a dependency,
   so the processes aren't puma workers.
+
+## The page's flags (O11, 0.4.0-draft.4)
+
+- **Nothing in the server.** The overlay reads the meta element and sends
+  `flags` and `flags_overridden`; the server checks them as N4 says and
+  stores them, as before. The gem renders no meta element itself: it doesn't
+  know the app's flags. README, "The page's flags", shows a Rails layout
+  that renders it with `tag.meta` and `json_escape`.
+- **Overrides** (`?ff=` or otherwise) are the app's; the gem reads no query
+  parameter for flags.
