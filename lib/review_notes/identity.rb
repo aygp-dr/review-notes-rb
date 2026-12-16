@@ -5,6 +5,33 @@ require "json"
 require "open3"
 
 module ReviewNotes
+  # I6: the identity this checkout derives, as `whoami` (P7) prints it. A
+  # frozen value; #to_h gives a Hash with symbol keys. branch is nil on a
+  # detached HEAD.
+  CheckoutIdentity = Data.define(:org, :repo, :worktree, :branch, :agent, :data_dir, :main_data_dir)
+
+  # I6: the derived identity for the host app, so it can key its own
+  # per-checkout state (a database, a log) on the same key. Needs no
+  # middleware; runs git only when called, each time it is called.
+  #
+  #   ReviewNotes.identity            # => #<data CheckoutIdentity org="acme", repo="shop", ...>
+  #   ReviewNotes.identity(Rails.root).data_dir
+  #
+  # dir: the checkout (default the working directory). env: where
+  # XDG_STATE_HOME, REVIEW_NOTES_DATA_DIR and REVIEW_NOTES_AGENT are read; as
+  # for the commands, the last two replace the data dir and the agent.
+  # Raises ArgumentError when REVIEW_NOTES_AGENT isn't an agent name.
+  def self.identity(dir = Dir.pwd, env: ENV)
+    found = Identity.detect(dir: dir.to_s, env: env)
+    agent = found.agent
+    raise ArgumentError, "REVIEW_NOTES_AGENT must be #{AGENT.source}" unless AGENT.match?(agent)
+
+    given = env["REVIEW_NOTES_DATA_DIR"].to_s
+    values = { org: found.org, repo: found.repo, worktree: found.worktree, branch: found.branch, agent: agent,
+               data_dir: File.expand_path(given.empty? ? found.data_dir : given), main_data_dir: found.main_data_dir }
+    CheckoutIdentity.new(**values.transform_values { |value| value&.dup&.freeze })
+  end
+
   # I1-I4: where a checkout's files are by default, derived from git, and the
   # agent name it works under. Reading it changes nothing; the data dir is
   # created (mode 700, I2) only by what writes to it.

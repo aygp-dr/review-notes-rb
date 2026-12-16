@@ -339,6 +339,32 @@ worktree's name when detached. `REVIEW_NOTES_DATA_DIR` and
 checkout gets. Two linked worktrees with the same directory name share a data
 dir, and `whoami` warns about it.
 
+### The same identity, for the app: `ReviewNotes.identity`
+
+An app that keeps its own per-checkout state (a database, a log, a port
+label) can key it on the same identity instead of deriving it again (I6):
+
+```ruby
+found = ReviewNotes.identity            # the working directory's checkout
+found = ReviewNotes.identity(Rails.root)
+found.org, found.repo, found.worktree   # "acme", "shop", "root"
+found.branch                            # nil on a detached HEAD
+found.agent                             # I3's, or REVIEW_NOTES_AGENT
+found.data_dir                          # I2's, or REVIEW_NOTES_DATA_DIR
+found.main_data_dir                     # the main checkout's (I2, root)
+found.to_h                              # {org:, repo:, worktree:, branch:, agent:, data_dir:, main_data_dir:}
+
+# config/database.yml (ERB), a database per checkout:
+#   database: db/development-<%= ReviewNotes.identity.worktree %>.sqlite3
+```
+
+It returns a frozen `ReviewNotes::CheckoutIdentity` (a `Data`), the same
+values `review-notes whoami --json` prints. It needs no middleware, runs git
+each time it is called and never when it isn't, and creates nothing. `env:`
+(default `ENV`) is where `XDG_STATE_HOME`, `REVIEW_NOTES_DATA_DIR` and
+`REVIEW_NOTES_AGENT` are read; an invalid `REVIEW_NOTES_AGENT` raises
+`ArgumentError`. The identity says nothing about ports (I5).
+
 ### Which checkout this is: the claim's identity
 
 `GET /api/feedback` carries `identity`, `{org, repo, worktree, branch?,
@@ -380,6 +406,17 @@ agent's `wait` wakes, and its `for` and `delivered` are the route's. Reading
 back (V2) returns each note's `for` and the routes in its `history` as
 `{"route": agent, "time", "agent"?}`. 200 with the route record; 404 for an
 unknown id; 400 for an agent that isn't a name or isn't registered.
+
+After a route, until the next one, only the agent it was routed to, or the
+reviewer, sets the note's status (S6). A status whose runner names another
+agent (`gen_ai.agent.name` in `BAGGAGE`) is refused, and nothing is written:
+`POST /api/feedback/<id>` answers 409 with the error shape, and `review-notes
+status` exits 1, saying who the note is for and that `route` sends it
+elsewhere. A status naming no agent is the reviewer's and is always taken.
+`review-notes status` with no agent in `BAGGAGE` names the checkout's own
+(I3, or `REVIEW_NOTES_AGENT`), so this needs no configuration: an operator
+that routes a note and then acks it by habit is stopped before the new
+agent's `wait` misses it.
 
 ## The agent's commands
 

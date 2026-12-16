@@ -276,3 +276,24 @@ choice made here.
   command's span now carries `gen_ai.agent.name` when an agent is named, as
   the server's span does. The reviewer has no way to answer from the CLI
   after a route without naming an agent; the page is the reviewer's tool.
+
+## The identity for the app (I6, 0.4.0-draft.4)
+
+- **The API** is `ReviewNotes.identity(dir = Dir.pwd, env: ENV)`, returning a
+  frozen `ReviewNotes::CheckoutIdentity` (`Data.define`), its strings frozen
+  too: `org`, `repo`, `worktree`, `branch`, `agent`, `data_dir`,
+  `main_data_dir`; `#to_h` has symbol keys. A value object rather than a Hash,
+  so a misspelt key is a `NoMethodError` rather than a `nil`.
+- **The same values as `whoami --json` (P7)**: `REVIEW_NOTES_DATA_DIR`
+  replaces `data_dir` and `REVIEW_NOTES_AGENT` replaces `agent`, as for every
+  command; `main_data_dir` is always I2's. `branch` is nil when detached.
+  Outside git it is I1's `_local/<dir>/root` key, as `whoami` prints it (the
+  claim, by contrast, leaves `identity` out there). `warning` (I4) isn't part
+  of it; `whoami` prints it.
+- **When git runs.** Each call runs git (three to six short commands);
+  nothing is cached, so a branch switched while the app runs shows on the
+  next call. An app that calls it per request should keep the value itself.
+  Loading the gem runs none.
+- **An invalid `REVIEW_NOTES_AGENT`** raises `ArgumentError`, as the
+  commands refuse it (exit 2), rather than handing the app a name no agent
+  can have.
