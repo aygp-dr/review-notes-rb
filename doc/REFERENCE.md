@@ -27,7 +27,7 @@ It is off unless the app's own configuration says `enabled: true`, exactly
 nothing in a request can turn it on.
 
 spec.org, `oracle/`, `gates/` and `overlay/` are copies of the spec's
-sealed 0.4.0 files (`oracle/SEAL`; the host-app profile 0.2.0, `oracle/HOST-SEAL`)
+sealed 0.4.0 files (`oracle/SEAL`; the host-app profile 0.2.1, `oracle/HOST-SEAL`)
 and are never edited here. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
@@ -75,9 +75,9 @@ Without Bundler, from a release: each GitHub release has the `.gem` and a
 `SHA256SUMS`.
 
 ```sh
-gh release download v0.4.0 --repo aygp-dr/review-notes-rb
+gh release download v0.4.1 --repo aygp-dr/review-notes-rb
 shasum -a 256 -c SHA256SUMS
-gem install --local review-notes-0.4.0.gem
+gem install --local review-notes-0.4.1.gem
 ```
 
 The release is built and checked with `gmake package package-check`: the
@@ -97,7 +97,7 @@ gem, so it isn't loaded.
 ## Check an app
 
 `gates/host.py` checks an app that installs the gem, from outside, over HTTP
-(the host-app profile, `host.org`, 0.2.0). Run the app in each mode on
+(the host-app profile, `host.org`, 0.2.1). Run the app in each mode on
 loopback, then:
 
 ```sh
@@ -106,6 +106,7 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:3001/ --page /some/page
 python3 gates/host.py --mode dev-off --url http://127.0.0.1:3002/   # installed, enabled: false
 python3 gates/host.py --self-test     # the host gate's own calibration
 python3 gates/check.py --self-test    # the server gate's (spec.org, G2)
+node gates/overlay_check.mjs --self-test   # the overlay in headless Chromium (D9)
 ```
 
 In development it wants the claim, the overlay served byte for byte, its tag

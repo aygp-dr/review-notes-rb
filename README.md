@@ -46,7 +46,7 @@ see the [reference](doc/REFERENCE.md#scope-and-safety). In a Rails app:
 
    ```ruby
    group :review_notes do
-     gem "review-notes", git: "https://github.com/aygp-dr/review-notes-rb.git", tag: "v0.4.0"
+     gem "review-notes", git: "https://github.com/aygp-dr/review-notes-rb.git", tag: "v0.4.1"
    end
    ```
 
