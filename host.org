@@ -1,5 +1,5 @@
 #+TITLE: Review notes: the host-app profile
-#+PROPERTY: version 0.2.0
+#+PROPERTY: version 0.2.1
 #+PROPERTY: spec 0.4.0
 #+DATE: 2026-12-16
 
@@ -11,8 +11,8 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
 * Status and sealing
 - A version ending =-draft.N= may change at any time.
 - *Sealed* means the suffix is dropped, the commit is tagged =host-X.Y.Z=, and
-  =oracle/HOST-SEAL= holds the sha256 of =host.org=, =gates/host.py= and
-  =overlay/review-notes.js=. A sealed version never changes.
+  =oracle/HOST-SEAL= holds the sha256 of =host.org=, =gates/host.py=,
+  =gates/overlay_check.mjs= (from 0.2.1) and =overlay/review-notes.js=. A sealed version never changes.
 - Each version names the sealed =spec.org= it holds an app to (=spec= above).
   The profile is versioned apart from the spec, so a change here never
   changes the server's seal, and a server doesn't re-pin for it.
@@ -81,15 +81,27 @@ where a server that answers off with a shared or frozen response breaks.
   variants match =[A-Za-z0-9._-]{1,64}=, and every overridden key is in
   =flags=. A page without it passes; the flags are the app's choice.
 
+* The overlay in a browser (D9)
+- *D9* The overlay shows every entry of a note's history (spec V2, O6) as a
+  line that says what happened, not only when: a status by its name, a route
+  (S5) as =routed to <agent>=, followed by =by <agent>= when the entry names
+  one, and an entry of a kind it doesn't know as a line of its own. Checked
+  by =gates/overlay_check.mjs= on the overlay itself, in headless Chromium
+  against a stub of the server's reads; D2 holds an app to the same bytes.
+
 * The gate (H)
 #+begin_src bash
 python3 gates/host.py --self-test
 python3 gates/host.py --mode dev  --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback] [--own-overlay]
 python3 gates/host.py --mode dev-off --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
 python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
+node gates/overlay_check.mjs --self-test
+node gates/overlay_check.mjs [--overlay overlay/review-notes.js] [--chrome chromium]
 #+end_src
-- *H1* It uses only the Python standard library, and talks only to a
-  loopback URL; any other is exit 2.
+- *H1* =gates/host.py= uses only the Python standard library, and talks only
+  to a loopback URL; any other is exit 2. =gates/overlay_check.mjs= (D9) uses
+  only Node's standard library and a Chromium binary, and serves and browses
+  loopback only.
 - *H2* =--self-test= serves an honest host in each mode, which must pass, and
   one liar per planted fault, each of which must fail on the rule it breaks
   and on no other.
@@ -106,6 +118,13 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--scr
   path: X3 matches the file name only.
 
 * Changes
+- 0.2.1: sealed (tag =host-0.2.1=), with 0.2.1-draft.1's rules, for spec 0.4.0.
+  =oracle/HOST-SEAL= adds =gates/overlay_check.mjs=.
+- 0.2.1-draft.1: for spec 0.4.0 (drydock o55). D9: the overlay labels a
+  route in a note's history (=routed to <agent>=); 0.2.0's showed it as a
+  line with only its age. The overlay changes, so =oracle/HOST-SEAL= is gone
+  until 0.2.1. =gates/overlay_check.mjs= checks D9, with a self-test whose
+  liar is 0.2.0's labelling.
 - 0.2.0: sealed (tag =host-0.2.0=), with 0.2.0-draft.2's rules, for spec 0.4.0.
   Passing subject: review-notes-petstore, dev, dev-off and prod.
 - 0.2.0-draft.2: for spec 0.4.0-draft.4 (drydock o46). Mode =dev-off= (F1-F3):

@@ -239,6 +239,10 @@
       return `${count} ${unit}${count === 1 ? "" : "s"}`;
     }
 
+    // V2: a history entry is a status or a route (S5); a kind this overlay doesn't know still gets a line
+    const happened = (entry) => typeof entry.status === "string" ? entry.status
+      : typeof entry.route === "string" ? `routed to ${entry.route}` : "changed";
+
     function noteItem({ id, time, kind, text, status, history }, now, answering) {
       // reopening is the reviewer's side of the thread, so it isn't an answer
       const answer = history.findLast((entry) => entry.status !== "reopened");
@@ -247,7 +251,7 @@
           + (answer ? `Last answered ${ago(answer.time, now)} ago.` : `No reply yet, after ${ago(time, now)}.`)),
         make("p", { class: "words" }, text),
         ...(history.length ? [make("ul", {}, ...history.map((entry) => make("li", {},
-          make("p", { class: "about" }, [entry.status, entry.sha && `in ${entry.sha}`, entry.agent && `by ${entry.agent}`, `${ago(entry.time, now)} ago`].filter(Boolean).join(", ")),
+          make("p", { class: "about" }, [happened(entry), entry.sha && `in ${entry.sha}`, entry.agent && `by ${entry.agent}`, `${ago(entry.time, now)} ago`].filter(Boolean).join(", ")),
           ...(entry.reply ? [make("p", { class: "words" }, entry.reply)] : []))))] : []),
         ...(ANSWERABLE.includes(status) ? [answering(id)] : []));
     }
