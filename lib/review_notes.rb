@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Review notes: spec.org (0.4.0-draft.6, copied in), as Rack middleware.
+# Review notes: spec.org (0.4.0, copied in), as Rack middleware.
 require_relative "review_notes/version"
 require_relative "review_notes/oracle"
 require_relative "review_notes/trace"

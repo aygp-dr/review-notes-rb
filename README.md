@@ -1,14 +1,14 @@
-[![GitHub release](https://img.shields.io/github/v/release/aygp-dr/review-notes-rb)](https://github.com/aygp-dr/review-notes-rb/releases) [![License](https://img.shields.io/github/license/aygp-dr/review-notes-rb)](LICENSE) ![Ruby >= 3.3](https://img.shields.io/badge/ruby-%3E%3D%203.3-CC342D) ![Rack 3](https://img.shields.io/badge/rack-3-555555) [![spec 0.3.0](https://img.shields.io/badge/spec-0.3.0-blue)](spec.org) ![not on RubyGems](https://img.shields.io/badge/rubygems-not%20published-lightgrey)
+[![GitHub release](https://img.shields.io/github/v/release/aygp-dr/review-notes-rb)](https://github.com/aygp-dr/review-notes-rb/releases) [![License](https://img.shields.io/github/license/aygp-dr/review-notes-rb)](LICENSE) ![Ruby >= 3.3](https://img.shields.io/badge/ruby-%3E%3D%203.3-CC342D) ![Rack 3](https://img.shields.io/badge/rack-3-555555) [![spec 0.4.0](https://img.shields.io/badge/spec-0.4.0-blue)](spec.org) ![not on RubyGems](https://img.shields.io/badge/rubygems-not%20published-lightgrey)
 
 # review-notes (Ruby)
 
-Reference implementation of the review-notes spec 0.4.0-draft.6 (spec.org, copied in), for review; not maintained.
+Reference implementation of the review-notes spec 0.4.0 (spec.org, copied in), for review; not maintained.
 
 ## What it is
 
 A reviewer looks at a running app in development and writes a note on what
 they see; the agent building that feature receives it in an inbox, answers it,
-and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.6) is
+and the reviewer reads the answer on the same page. spec.org (0.4.0) is
 the language-neutral contract. This gem implements it as Rack middleware, with
 no Rails dependency, for development only:
 
@@ -27,8 +27,8 @@ It is off unless the app's own configuration says `enabled: true`, exactly
 nothing in a request can turn it on.
 
 spec.org, `oracle/`, `gates/` and `overlay/` are copies of the spec's
-0.4.0-draft.6 files and are never edited here. A draft has no `oracle/SEAL`;
-the last seal, 0.3.0's, is in its tag. The spec's home and this
+sealed 0.4.0 files (`oracle/SEAL`; the host-app profile 0.2.0, `oracle/HOST-SEAL`)
+and are never edited here. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
 
@@ -163,7 +163,7 @@ development only. In a Rails app, four steps:
    ```ruby
    # Gemfile
    group :review_notes do
-     gem "review-notes", git: "https://github.com/aygp-dr/review-notes-rb.git", tag: "v0.3.0"
+     gem "review-notes", git: "https://github.com/aygp-dr/review-notes-rb.git", tag: "v0.4.0"
    end
    ```
 
@@ -258,9 +258,9 @@ Without Bundler, from a release: each GitHub release has the `.gem` and a
 `SHA256SUMS`.
 
 ```sh
-gh release download v0.3.0 --repo aygp-dr/review-notes-rb
+gh release download v0.4.0 --repo aygp-dr/review-notes-rb
 shasum -a 256 -c SHA256SUMS
-gem install --local review-notes-0.3.0.gem
+gem install --local review-notes-0.4.0.gem
 ```
 
 The release is built and checked with `gmake package package-check`: the

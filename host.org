@@ -1,6 +1,6 @@
 #+TITLE: Review notes: the host-app profile
-#+PROPERTY: version 0.2.0-draft.2
-#+PROPERTY: spec 0.4.0-draft.4
+#+PROPERTY: version 0.2.0
+#+PROPERTY: spec 0.4.0
 #+DATE: 2026-12-16
 
 =spec.org= says what a review-notes server does. This profile says what an
@@ -106,6 +106,8 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--scr
   path: X3 matches the file name only.
 
 * Changes
+- 0.2.0: sealed (tag =host-0.2.0=), with 0.2.0-draft.2's rules, for spec 0.4.0.
+  Passing subject: review-notes-petstore, dev, dev-off and prod.
 - 0.2.0-draft.2: for spec 0.4.0-draft.4 (drydock o46). Mode =dev-off= (F1-F3):
   installed and off, each route asked twice. D8: the page's flags meta
   element, when present, is well formed. =gates/host.py= checks F1-F3

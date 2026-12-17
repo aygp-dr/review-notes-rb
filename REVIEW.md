@@ -1,6 +1,6 @@
 # Reviewing the Ruby code
 
-Written 2026-12-16 against 5213b67 (spec.org sealed 0.3.0). Prune a rule when
+Written 2026-12-16 against 5213b67 (spec.org sealed 0.3.0; the files are now sealed 0.4.0). Prune a rule when
 the code it cites moves.
 
 ## Scope
@@ -14,7 +14,7 @@ off unless given `--off-url`. Rules the gate already enforces (routes, status
 codes, record shapes, limits) are not repeated here.
 
 Not covered: `spec.org`, `oracle/`, `gates/`, `overlay/`. They are copies of
-the sealed 0.3.0 files. **Important:** any diff that edits them. The probe is
+the sealed 0.4.0 files. **Important:** any diff that edits them. The probe is
 `shasum -a 256 -c oracle/SEAL` (covers spec.org, oracle/manifest.json,
 gates/check.py; `overlay/` and `gates/selftest.py` are not in the seal, and
 nothing in this repo runs the probe).
