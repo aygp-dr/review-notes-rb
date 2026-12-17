@@ -34,10 +34,16 @@ repositories won't find one from the other.
 
 ## What it looks like
 
+![A demo pet shop's list of pets in development, with the review-notes panel "Notes on this page" open on the right. It holds one note: "Demo note: Add a pet is easy to miss at the bottom of the list. Could it sit beside the heading?", status ack, and the agent's reply. A badge in the bottom-left corner reads "root · main · petstore-dev · 4cffdc7".](doc/images/overlay-demo.png)
+
+*Spec 0.4.0, review-notes 0.4.0, a demo app's main checkout.* One note on the
+page and the agent's answer, with the badge (O9) naming the worktree, branch,
+agent and build. The note and reply are a labelled demo.
+
 ![A demo pet shop page in a development slot. A panel on the right, "Notes on this page", lists three review notes; one reads "the review note should default the For to the agent working on it", followed by its history: ack, wontfix with the agent's reason, a route to the operator, the operator's ack, and fixed with a commit sha. A badge in the bottom-left corner reads "home-page · agent/home-page · home-page · ff home-v2 · 31985e1-dirty".](doc/images/overlay-branch-slot.png)
 
-*Spec 0.4 draft, branch `agent/home-page`.* A demo app's dev server for one
-worktree, with the overlay's notes open. The badge (O9) names the worktree,
+*Spec 0.4 draft, branch `agent/home-page`.* The same app's dev server for one
+worktree, mid-edit (hence `-dirty`), with the overlay's notes open. The badge (O9) names the worktree,
 branch, agent, overridden flag and build; each note keeps its whole thread,
 routes included (V2).
 
