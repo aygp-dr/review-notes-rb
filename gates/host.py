@@ -102,9 +102,9 @@ def flags_problem(content):
 
 def identity_shaped(identity):
     """D7, spec R1 and I1: org, repo and worktree are non-empty strings; branch and agent, when there, are strings."""
-    return (isinstance(identity, dict) and set(identity) <= {"org", "repo", "worktree", "branch", "agent"}
+    return (isinstance(identity, dict) and set(identity) <= {"org", "repo", "worktree", "branch", "agent", "operator"}
             and all(isinstance(identity.get(key), str) and identity[key] for key in ("org", "repo", "worktree"))
-            and all(isinstance(identity[key], str) for key in ("branch", "agent") if key in identity))
+            and all(isinstance(identity[key], str) for key in ("branch", "agent", "operator") if key in identity))
 
 
 def loopback(url):
@@ -230,7 +230,7 @@ class HostGate:
             if isinstance(answer, dict):
                 identity = answer.get("identity")
                 self.expect("D7", identity_shaped(identity),
-                            f"the claim's identity is {identity!r}, not {{\"org\", \"repo\", \"worktree\", \"branch\"?, \"agent\"?}} of strings")
+                            f"the claim's identity is {identity!r}, not {{\"org\", \"repo\", \"worktree\", \"branch\"?, \"agent\"?, \"operator\"?}} of strings")
 
         script = self.send("GET", self.script)
         if self.expect("D2", script.status == 200 and script.media_type() in JAVASCRIPT,

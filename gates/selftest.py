@@ -1608,10 +1608,12 @@ liar("the read's path is in its span", "V7", shape_span=span_attributes(lambda a
 
 
 # R1 identity, R6, S5: a route re-addresses a note (0.4.0-draft.2)
-IDENTITY = {"org": "jwalsh", "repo": "pets", "worktree": "gate-route", "branch": "agent/gate-route", "agent": "keeper"}
+IDENTITY = {"org": "jwalsh", "repo": "pets", "worktree": "gate-route", "branch": "agent/gate-route", "agent": "keeper", "operator": "lead"}
 liar("identity is null", "R1", claim_value=claim_with(identity=None))
 liar("identity without a worktree", "R1", config=OWNED, identity_value=lambda self: {k: v for k, v in self.identity.items() if k != "worktree"})
 liar("identity's branch is a number", "R1", config=OWNED, identity_value=lambda self: {**self.identity, "branch": 7})
+liar("identity's operator isn't an agent name", "R1", config=OWNED, identity_value=lambda self: {**self.identity, "operator": "Lead Person"})
+liar("identity has a key R1 doesn't name", "R1", config=OWNED, identity_value=lambda self: {**self.identity, "host": "box"})
 liar("routes an unknown id", "R6", unknown_route=lambda self, note_id: {"id": note_id, "for": {}, "delivered": []})
 liar("routes to an unregistered agent", "R6", route_target_ok=yes)
 liar("an agent that isn't a string is a 500", "R6", route_name_ok=lambda self, agent: isinstance(agent, list) or Honest.route_name_ok(self, agent))

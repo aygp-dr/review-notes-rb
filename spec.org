@@ -1,5 +1,5 @@
 #+TITLE: Review notes: a wire spec
-#+PROPERTY: version 0.4.0-draft.4
+#+PROPERTY: version 0.4.0-draft.5
 #+DATE: 2026-12-16
 
 A reviewer looks at a running app in development, writes a note on what they
@@ -291,9 +291,20 @@ the server, so two agents on one server shared an inbox.
 * Where its files are, by default (I)
 An app with several checkouts (a main checkout and =git worktree=s, one per
 task) needs one data dir per checkout (A9) and an agent name per checkout,
-with nothing to set up. Both are derived from git. Every value here MAY be
-replaced by the app's own configuration or by =REVIEW_NOTES_DATA_DIR= and
-=REVIEW_NOTES_AGENT=; the defaults are for standard worktrees.
+with nothing to set up. Both are derived from git; the defaults are for
+standard worktrees. Each value comes from the first of these that gives one:
+- the app's own configuration;
+- the environment: =REVIEW_NOTES_AGENT= for the agent, =REVIEW_NOTES_DATA_DIR=
+  for the data dir;
+- the derivation from git below.
+The owner (A9) comes from the app's configuration only: it is a fact about the
+server, not about the checkout. The git config section =review-notes= (=git
+config review-notes.*=, with =--worktree= too) is reserved for these values:
+0.4 reads none of it, and a later version may. Per-worktree git config has
+traps a later version must handle: =git config --worktree= fails once a
+linked worktree exists unless =extensions.worktreeConfig= is on, writes the
+shared config while there is only one worktree, and the main checkout's
+=config.worktree= isn't seen from linked worktrees.
 - *I1* The checkout's identity is =<org>/<repo>/<worktree>=:
   - =org= and =repo= from the =origin= remote's URL (the last two path parts,
     =.git= dropped); else from a path =.../ghq/<host>/<org>/<repo>=; else
@@ -314,18 +325,45 @@ replaced by the app's own configuration or by =REVIEW_NOTES_DATA_DIR= and
   created mode 700. The *main data dir* is the one whose =worktree= is =root=.
 - *I3* The default agent name in a checkout: on a branch =agent/<task>=,
   =<task>=; in the main checkout, the server's owner (A9) if the app names one,
-  else =root=; otherwise the branch, else (detached) the =worktree= part. It is
+  else =root=; in any other linked worktree, its =worktree= part (I1), not
+  its branch: tools name a worktree's branch in their own ways
+  (=worktree-<name>=, =codex/<name>=, a detached HEAD), and the directory name
+  is what stays put when the branch changes. It is
   then made an agent name: lower case, characters outside =[a-z0-9-]= become
   =-=, repeated and edge dashes dropped, at most 48; an empty one is =agent=.
-- *I4* Two linked worktrees with one directory name share a key, and so a data
-  dir. =whoami= (P7) says so when =git worktree list= shows another worktree
-  with the same name; it is a warning, not an error.
+- *I4* The key is the directory name, and that has two costs. Two linked
+  worktrees with one directory name share a key, and so a data dir. And
+  =git worktree move= changes the key, so the moved worktree starts on a new,
+  empty data dir and the old one is orphaned. Git's own id for a linked
+  worktree (=<id>= in =$GIT_COMMON_DIR/worktrees/<id>=, the last part of
+  =git rev-parse --git-dir=) has neither cost: git keeps it unique in the
+  repository and keeps it across a move. =whoami= (P7) warns, without failing,
+  when =git worktree list= shows another worktree with the same directory
+  name, and when the checkout's git id isn't its directory name (it was moved,
+  or its name was taken when it was added). 0.4 keeps the directory name: it
+  is what a person reads, and agent notes kept beside the repo use the same
+  key. Changing to the git id changes every data dir's path, so it waits for
+  a version that says how to move existing ones.
 - *I6* An implementation gives the app the identity it derived, through its
   own API (a function or an object, as its language does): =org=, =repo=,
   =worktree=, branch, agent, data dir and main data dir, as =whoami= (P7)
   prints them. So an app keys its own per-checkout state (a database, a log)
   on the same key, rather than deriving it again. The gate can't see an API;
   each implementation tests it.
+- *I7* When an implementation puts the identity on telemetry (T), it uses
+  these names. The claim (R1) keeps its short keys. The mapping is
+  informative and follows OpenTelemetry semantic conventions 1.46.0, where
+  the =vcs.*= attributes are a release candidate and the =gen_ai.*= ones were
+  deprecated in the core conventions (1.42.0) and moved to a separate GenAI
+  conventions repository with no release yet. So =<p>.agent= is always
+  written, and =gen_ai.agent.name= only beside it.
+  | identity   | attribute                                        | status               |
+  |------------+--------------------------------------------------+----------------------|
+  | =org=      | =vcs.owner.name=                                 | release candidate    |
+  | =repo=     | =vcs.repository.name=                            | release candidate    |
+  | branch     | =vcs.ref.head.name=, =vcs.ref.head.type= =branch= | release candidate; none when detached |
+  | =worktree= | =<p>.worktree=                                   | ours: OpenTelemetry has none |
+  | agent      | =<p>.agent=, and MAY add =gen_ai.agent.name=     | ours; the other is moved, in development |
 - *I5* The identity says nothing about ports. A port registry MAY use
   =<org>/<repo>/<worktree>= as a label; a port derived from it by hashing
   would collide, so the port still comes from the registry or the app.
@@ -650,6 +688,15 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 - =traces.jsonl= has no archive.
 
 * Changes
+- *0.4.0-draft.5* (2026-12-16): owner's decision (drydock o50), from a survey
+  of OpenTelemetry and per-worktree git config. Section I states the order:
+  app config, then =REVIEW_NOTES_*=, then git; the owner only from app
+  config; the =review-notes= git config section reserved, unread. I3: a
+  linked worktree not on =agent/<task>= gets its =worktree= part as the
+  agent, not its branch. I4: a move orphans the data dir; =whoami= warns when
+  the git worktree id isn't the directory name. I7: the identity's names on
+  telemetry, mapped to OpenTelemetry where it has them. The claim's keys are
+  unchanged.
 - *0.4.0-draft.4* (2026-12-16): owner's decision (drydock o46). After a
   route only the routed agent, or the reviewer, writes a status (S6; R4 409).
   The app gets the derived identity through the implementation's API (I6).

@@ -43,7 +43,7 @@ STATUS_KEYS = {"record", "id", "time", "trace_id", "status", "untrusted", "drive
 STATUS_REQUIRED = {"record", "id", "time", "trace_id", "status", "untrusted", "driver"}
 ROUTE_KEYS = {"record", "id", "time", "trace_id", "for", "delivered", "untrusted", "driver", "run", "agent"}
 ROUTE_REQUIRED = {"record", "id", "time", "trace_id", "for", "untrusted", "driver"}
-IDENTITY_REQUIRED, IDENTITY_OPTIONAL = ("org", "repo", "worktree"), ("branch", "agent")
+IDENTITY_REQUIRED, IDENTITY_OPTIONAL = ("org", "repo", "worktree"), ("branch", "agent", "operator")
 
 
 class CannotCheck(Exception):
@@ -261,7 +261,7 @@ class Gate:
         self.read_where_list(claim.get("where"))
         if "identity" in claim:  # R1: optional, absent when the app doesn't know it; never null
             self.expect("R1", identity_shaped(claim["identity"]),
-                        f"the claim's identity is {claim['identity']!r}, not {{\"org\", \"repo\", \"worktree\", \"branch\"?, \"agent\"?}} of strings")
+                        f"the claim's identity is {claim['identity']!r}, not {{\"org\", \"repo\", \"worktree\", \"branch\"?, \"agent\"?, \"operator\"?}} of strings")
 
         probe = self.post(self.body(text=f"rn-check {self.tag} preflight"))
         answer = probe.json() or {}
@@ -1132,10 +1132,11 @@ def now():
 
 
 def identity_shaped(identity):
-    """R1's identity (I1): org, repo and worktree are non-empty strings; branch and agent, when there, are strings."""
+    """R1's identity (I1): org, repo and worktree are non-empty strings; branch, agent and operator, when there, are strings; operator is an agent name."""
     return (isinstance(identity, dict) and set(identity) <= {*IDENTITY_REQUIRED, *IDENTITY_OPTIONAL}
             and all(isinstance(identity.get(key), str) and identity[key] for key in IDENTITY_REQUIRED)
-            and all(isinstance(identity[key], str) for key in IDENTITY_OPTIONAL if key in identity))
+            and all(isinstance(identity[key], str) for key in IDENTITY_OPTIONAL if key in identity)
+            and ("operator" not in identity or bool(PATTERNS["agent"].match(identity["operator"]))))
 
 
 def shown_history(records):
