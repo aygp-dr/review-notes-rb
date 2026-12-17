@@ -40,7 +40,7 @@ worktree, branch, agent, overridden flag and build.
 ## Install
 
 Ruby 3.3+, Rack 3; not on RubyGems. Development only and off unless enabled:
-see the [reference](doc/REFERENCE.md#scope-and-safety). In a Rails app:
+see [how it works](doc/ARCHITECTURE.md#parts). In a Rails app:
 
 1. **Gemfile**, in a group of its own:
 
@@ -73,14 +73,8 @@ see the [reference](doc/REFERENCE.md#scope-and-safety). In a Rails app:
 4. **`AGENTS.md`**: add [doc/agents-guide.md](doc/agents-guide.md), so every
    agent in a checkout runs the same loop.
 
-## Reference
-
-[doc/REFERENCE.md](doc/REFERENCE.md): scope and safety (off means 204, the
-Host and Origin guards), configuration, the identity and data dirs, the
-agent's commands, routing, the page's flags, the conformance gates, checks
-and the release. The contract is [spec.org](spec.org); choices it leaves open
-are in [doc/spec-questions.md](doc/spec-questions.md).
-
 ## License
 
 MIT; see LICENSE.
+
+How it works: [doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) · Reference: [doc/REFERENCE.md](doc/REFERENCE.md)
