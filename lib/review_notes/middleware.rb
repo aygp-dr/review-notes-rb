@@ -348,6 +348,7 @@ module ReviewNotes
       attributes["#{prefix}.driver"] = @runner.fetch("driver", "unknown")
       attributes["#{prefix}.run"] = @runner["run"] if @runner["run"]
       attributes["gen_ai.agent.name"] = @runner["agent"] if @runner["agent"]
+      attributes.merge!(Trace.identity_attributes(@middleware.identity, prefix)) # I7: the checkout served
       @middleware.write_span(@span.to_h(status >= 400 ? "ERROR" : "OK"))
 
       headers = { "content-type" => "application/json", "cache-control" => "no-store",

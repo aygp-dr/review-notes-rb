@@ -40,7 +40,7 @@ module ReviewNotes
     AGENT_LIMIT = 48
     ROOT_KEY = "root"
 
-    attr_reader :org, :repo, :worktree, :branch, :state_root, :warning
+    attr_reader :org, :repo, :worktree, :branch, :state_root, :git_id, :warning, :moved_warning
 
     # dir: the checkout (default the working directory); env: where XDG_STATE_HOME,
     # REVIEW_NOTES_DATA_DIR and REVIEW_NOTES_AGENT are read.
@@ -61,6 +61,14 @@ module ReviewNotes
       cleaned = name.to_s.downcase.gsub(/[^a-z0-9-]/, "-").squeeze("-").gsub(/\A-+|-+\z/, "")
       cleaned = cleaned[0, AGENT_LIMIT].sub(/-+\z/, "")
       cleaned.empty? ? "agent" : cleaned
+    end
+
+    # I4: a directory name as git makes it a linked worktree's id when it is
+    # free: what a ref name can't hold becomes -, a run of dots one dot, a
+    # leading dot -, and a .lock ending is dropped. An id that is neither
+    # this nor the key means the worktree was moved, or the name was taken.
+    def self.git_id_form(name)
+      name.to_s.gsub(/[\x00-\x20\x7f~^:?*\[\\]/, "-").gsub(/\.{2,}/, ".").sub(/\A\./, "-").delete_suffix(".lock")
     end
 
     # I1: org and repo from a remote URL, the last two parts of its path with .git
@@ -125,6 +133,9 @@ module ReviewNotes
       nil
     end
 
+    # Every I4 warning, for whoami's standard error.
+    def warnings = [@warning, @moved_warning].compact
+
     def to_h
       { "org" => @org, "repo" => @repo, "worktree" => @worktree, "branch" => @branch, "agent" => agent,
         "data_dir" => data_dir, "main_data_dir" => main_data_dir, "warning" => @warning }
@@ -160,7 +171,9 @@ module ReviewNotes
       @repo = self.class.safe(repo)
       branch = git("symbolic-ref", "--short", "-q", "HEAD")
       @branch = branch.nil? || branch.empty? ? nil : branch
+      @git_id = @linked ? File.basename(git_dir) : nil
       @warning = shared_key_warning
+      @moved_warning = moved_key_warning
     end
 
     def absolute(path)
@@ -174,12 +187,13 @@ module ReviewNotes
     end
 
     # I3: agent/<task> gives <task>; the main checkout, the owner the main data
-    # dir's owner.json names (A9), else root; otherwise the branch, else the key.
+    # dir's owner.json names (A9), else root; any other linked worktree, its
+    # key (I1), never its branch, which tools name their own ways.
     def raw_agent
       return @branch.delete_prefix("agent/") if @branch&.start_with?("agent/")
       return main_owner || ROOT_KEY unless @linked
 
-      @branch || @worktree
+      @worktree
     end
 
     # I4: another worktree of this repository with the same key.
@@ -194,6 +208,18 @@ module ReviewNotes
       return nil if others.empty?
 
       "another worktree has the key #{@worktree}, so the same data dir: #{others.keys.join(", ")}"
+    end
+
+    # I4: git's id for this linked worktree isn't its directory name.
+    def moved_key_warning
+      return nil unless @git_id
+
+      name = File.basename(@top)
+      return nil if [self.class.git_id_form(name), @worktree].include?(@git_id)
+
+      "git's id for this worktree is #{@git_id}, not its directory name #{name}: it was moved, or its name " \
+        "was taken when it was added. The data dir is keyed on the directory name (#{@worktree}), so a move " \
+        "starts a new, empty one and leaves the old one behind"
     end
   end
 end

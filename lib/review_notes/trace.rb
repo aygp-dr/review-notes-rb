@@ -31,6 +31,20 @@ module ReviewNotes
       end
     end
 
+    # I7: a checkout's identity ({org, repo, worktree, branch?, agent?}, R1's
+    # keys) as span attributes, named as OpenTelemetry names them where it has
+    # a name, else <p>.*. gen_ai.agent.name isn't added for it: on these spans
+    # that name is the runner's (Terms, T2, S6). Empty for no identity.
+    def self.identity_attributes(identity, prefix)
+      return {} unless identity
+
+      attributes = { "vcs.owner.name" => identity["org"], "vcs.repository.name" => identity["repo"],
+                     "#{prefix}.worktree" => identity["worktree"] }
+      attributes.merge!("vcs.ref.head.name" => identity["branch"], "vcs.ref.head.type" => "branch") if identity["branch"]
+      attributes["#{prefix}.agent"] = identity["agent"] if identity["agent"]
+      attributes.compact
+    end
+
     def self.now_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
   end
 

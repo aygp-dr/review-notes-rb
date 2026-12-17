@@ -150,7 +150,7 @@ class IdentityTest < Minitest::Test
     assert_equal "on-main", who(main).agent # agent/<task> comes first
 
     assert_equal "new-save", who(add_worktree(main, File.join(@scratch, "w1"), branch: "agent/new-save")).agent
-    assert_equal "feature-dark-mode", who(add_worktree(main, File.join(@scratch, "w2"), branch: "feature/Dark.Mode")).agent
+    assert_equal "w2", who(add_worktree(main, File.join(@scratch, "w2"), branch: "feature/Dark.Mode")).agent # I3: the key, not the branch
     detached = who(add_worktree(main, File.join(@scratch, "Spike 3")))
     assert_nil detached.branch
     assert_equal ["Spike-3", "spike-3"], [detached.worktree, detached.agent]
@@ -459,5 +459,160 @@ class IdentityTest < Minitest::Test
     assert_equal 0, code, out
     assert File.exist?(File.join(@data_dir, "agents", "picked.json"))
     refute File.exist?(@state)
+  end
+
+  # --- 0.4.0-draft.5: I's order, I3's linked-worktree agent, I4's move, I7
+
+  # I3: a linked worktree not on agent/<task> is its directory name, whatever
+  # tool named its branch; agent/<task> and the main checkout as before.
+  def test_a_linked_worktree_is_its_directory_not_its_branch
+    main = make_repo(File.join(@scratch, "shop"))
+    assert_equal "foo", who(add_worktree(main, File.join(@scratch, "wt", "foo"), branch: "worktree-foo")).agent
+    assert_equal "bar", who(add_worktree(main, File.join(@scratch, "wt", "bar"), branch: "codex/bar")).agent
+    assert_equal "Baz", who(add_worktree(main, File.join(@scratch, "wt", "Baz"), branch: "codex/other")).worktree
+    assert_equal "baz", who(File.join(@scratch, "wt", "Baz")).agent
+    assert_equal "task", who(add_worktree(main, File.join(@scratch, "wt", "elsewhere"), branch: "agent/task")).agent
+    assert_equal "loose", who(add_worktree(main, File.join(@scratch, "wt", "loose"))).agent # detached, unchanged
+    assert_equal "root", who(main).agent
+    git(main, "checkout", "-q", "-b", "feature/x")
+    assert_equal "root", who(main).agent # the main checkout's branch never names it
+    code, out, = run_cli(File.join(@scratch, "wt", "bar"), "whoami", "--json")
+    assert_equal 0, code
+    assert_equal ["bar", "codex/bar"], JSON.parse(out).values_at("agent", "branch")
+  end
+
+  # I4: a moved worktree, and one whose name was taken when it was added,
+  # warn on standard error; whoami still exits 0 and its output is as before.
+  def test_whoami_warns_when_git_id_is_not_the_directory_name
+    main = make_repo(File.join(@scratch, "shop"))
+    before = add_worktree(main, File.join(@scratch, "wt", "before"), branch: "agent/move-me")
+    code, out, err = run_cli(before, "whoami", "--json")
+    assert_equal [0, ""], [code, err]
+    assert_nil who(before).moved_warning
+    keys = JSON.parse(out).keys
+
+    after = File.join(@scratch, "wt", "after")
+    git(main, "worktree", "move", before, after)
+    found = who(after)
+    assert_equal ["before", "after"], [found.git_id, found.worktree]
+    code, out, err = run_cli(after, "whoami", "--json")
+    assert_equal 0, code
+    facts = JSON.parse(out)
+    assert_equal keys, facts.keys
+    assert_nil facts["warning"]
+    assert_equal state_dir("acme", "shop", "after"), facts["data_dir"]
+    assert_match(/git's id for this worktree is before, not its directory name after: it was moved/, err)
+    assert_match(/keyed on the directory name/, err)
+    code, out, err = run_cli(after, "whoami")
+    assert_equal 0, code
+    refute_match(/moved/, out)
+    assert_match(/^warning: git's id/, err)
+
+    first = add_worktree(main, File.join(@scratch, "a", "feat"), branch: "agent/a")
+    second = add_worktree(main, File.join(@scratch, "b", "feat"), branch: "agent/b")
+    code, _, err = run_cli(first, "whoami", "--json")
+    assert_equal 0, code
+    assert_match(/another worktree has the key feat/, err)
+    refute_match(/git's id/, err)
+    code, out, err = run_cli(second, "whoami", "--json")
+    assert_equal 0, code
+    assert_equal "feat1", who(second).git_id
+    assert_match(/another worktree has the key feat/, err)
+    assert_match(/git's id for this worktree is feat1, not its directory name feat: .*its name was taken/, err)
+    assert_match(/key feat/, JSON.parse(out)["warning"]) # the duplicate warning, as before
+
+    # a name git changes on its own way to an id is not a move
+    ["Spike 3", "x..y", ".hidden"].each do |name|
+      dir = add_worktree(main, File.join(@scratch, "odd", name))
+      assert_nil who(dir).moved_warning, "#{name} => #{who(dir).git_id}"
+    end
+    assert_nil who(main).moved_warning
+  end
+
+  # I: app configuration, then REVIEW_NOTES_*, then git; the owner from the
+  # app's configuration only.
+  def test_app_config_then_environment_then_git
+    main = make_repo(File.join(@scratch, "shop"))
+    env = @env.merge("REVIEW_NOTES_DATA_DIR" => File.join(@scratch, "from-env"), "REVIEW_NOTES_AGENT" => "env-agent")
+    config = ->(**options) { ReviewNotes::Config.new(checkout: main, **options) }
+    assert_equal @data_dir, config.call(env: env, data_dir: @data_dir).data_dir
+    assert_equal File.join(@scratch, "from-env"), config.call(env: env).data_dir
+    assert_equal state_dir("acme", "shop", "root"), config.call(env: @env).data_dir
+    refute config.call(env: env).claim_identity.key?("agent"), "REVIEW_NOTES_AGENT is no owner"
+    assert_equal "lead", config.call(env: env, owner: "lead").claim_identity["agent"]
+    assert_nil ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: env).config.owner
+
+    assert_equal 0, run_cli(main, "register", "--app", "shop-app", env: env).first # --app, then the environment
+    assert File.exist?(state_dir("shop-app", "agents", "env-agent.json"))
+    refute File.exist?(File.join(@scratch, "from-env", "agents", "env-agent.json"))
+    assert_equal 0, run_cli(main, "register", "told", "--data-dir", @data_dir, env: env).first
+    assert File.exist?(File.join(@data_dir, "agents", "told.json"))
+  end
+
+  # I: the review-notes git config section is reserved and unread in 0.4.
+  def test_review_notes_git_config_is_unread
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "plain"), branch: "codex/plain")
+    snapshot = lambda do
+      [main, linked].map do |dir|
+        [who(dir).to_h, run_cli(dir, "whoami", "--json")[1],
+         ReviewNotes::Config.new(checkout: dir, env: @env).then { |config| [config.data_dir, config.claim_identity, config.owner] }]
+      end
+    end
+    clean = snapshot.call
+    git(main, "config", "review-notes.agent", "x")
+    git(main, "config", "review-notes.owner", "x")
+    git(main, "config", "review-notes.dataDir", File.join(@scratch, "from-git"))
+    git(main, "config", "extensions.worktreeConfig", "true")
+    git(linked, "config", "--worktree", "review-notes.agent", "y")
+    git(linked, "config", "--worktree", "review-notes.dataDir", File.join(@scratch, "from-git-worktree"))
+    assert_equal "x", git(linked, "config", "--get", "review-notes.owner").strip
+    assert_equal "y", git(linked, "config", "--get", "review-notes.agent").strip
+    assert_equal clean, snapshot.call
+    assert_equal %w[root plain], [main, linked].map { |dir| who(dir).agent }
+    refute File.exist?(File.join(@scratch, "from-git"))
+  end
+
+  # I7: the identity on spans, by OpenTelemetry's names where it has them.
+  def test_spans_carry_the_identity
+    main = make_repo(File.join(@scratch, "shop"))
+    linked = add_worktree(main, File.join(@scratch, "wt", "new-save"), branch: "agent/new-save")
+    server = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: linked, env: @env,
+                                                                         owner: "new-save", prefix: "shop")
+    id = file_note(server, headers: { "HTTP_BAGGAGE" => "gen_ai.agent.name=runner-bot,shop.driver=playwright" })["id"]
+    span = lines(state_dir("acme", "shop", "new-save", "traces.jsonl")).last
+    assert_equal({ "vcs.owner.name" => "acme", "vcs.repository.name" => "shop", "vcs.ref.head.name" => "agent/new-save",
+                   "vcs.ref.head.type" => "branch", "shop.worktree" => "new-save", "shop.agent" => "new-save" },
+                 span["attributes"].slice(*%w[vcs.owner.name vcs.repository.name vcs.ref.head.name vcs.ref.head.type
+                                              shop.worktree shop.agent]))
+    assert_equal "runner-bot", span["attributes"]["gen_ai.agent.name"] # still the runner's, never the identity's
+    assert_equal "new-save", span["attributes"]["shop.agent"]
+
+    request(server, "POST", "/api/feedback", body: "{", headers: { "CONTENT_TYPE" => "application/json" })
+    refused = lines(state_dir("acme", "shop", "new-save", "traces.jsonl")).last
+    assert_equal "json", refused["attributes"]["shop.feedback.problem"]
+    assert_equal "acme", refused["attributes"]["vcs.owner.name"]
+
+    detached = add_worktree(main, File.join(@scratch, "wt", "loose"))
+    loose = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: detached, env: @env)
+    file_note(loose)
+    attributes = lines(state_dir("acme", "shop", "loose", "traces.jsonl")).last["attributes"]
+    assert_equal "loose", attributes["app.worktree"]
+    refute attributes.key?("vcs.ref.head.name"), "no branch when detached"
+    refute attributes.key?("vcs.ref.head.type")
+    refute attributes.key?("app.agent"), "no owner, no agent"
+    refute attributes.key?("gen_ai.agent.name")
+
+    anonymous = ReviewNotes::Middleware.new(->(_env) { [200, {}, ["app"]] }, enabled: true, checkout: main, env: @env,
+                                                                            identity: false, data_dir: @data_dir)
+    file_note(anonymous)
+    refute(lines(File.join(@data_dir, "traces.jsonl")).last["attributes"].keys.any? { |key| key.start_with?("vcs.") })
+
+    assert_equal 0, run_cli(linked, "status", id, "ack", "--prefix", "shop").first # a command's span: whoami's identity
+    status_span = lines(state_dir("acme", "shop", "new-save", "traces.jsonl")).last
+    assert_equal "review.feedback.status", status_span["name"]
+    assert_equal %w[acme shop new-save new-save agent/new-save],
+                 status_span["attributes"].values_at(*%w[vcs.owner.name vcs.repository.name shop.worktree shop.agent
+                                                         vcs.ref.head.name])
   end
 end

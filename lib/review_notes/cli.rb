@@ -91,17 +91,20 @@ module ReviewNotes
       options
     end
 
-    # P1, I2: --data-dir, then REVIEW_NOTES_DATA_DIR, then --app's 0.3 path, then
-    # the checkout's own. Only the last reads two dirs: in a linked worktree, its
-    # own and the main data dir (P1, P5), own first.
+    # P1, I's order: what the command is told (--data-dir, then --app's 0.3
+    # path), then REVIEW_NOTES_DATA_DIR, then the checkout's own. Only the last
+    # reads two dirs: in a linked worktree, its own and the main data dir (P1,
+    # P5), own first.
     def resolve_data_dirs(options)
-      given = options[:data_dir] || (@env["REVIEW_NOTES_DATA_DIR"].to_s.empty? ? nil : @env["REVIEW_NOTES_DATA_DIR"])
-      dirs = if given
-               [given]
+      from_env = @env["REVIEW_NOTES_DATA_DIR"].to_s
+      dirs = if options[:data_dir]
+               [options[:data_dir]]
              elsif options[:app]
                raise Usage, "--app must match [A-Za-z0-9._-]+" unless options[:app].match?(/\A[A-Za-z0-9._-]+\z/)
 
                [File.join(Identity.state_home(@env), "review-notes", options[:app])]
+             elsif !from_env.empty?
+               [from_env]
              else
                identity.linked? ? [identity.data_dir, identity.main_data_dir] : [identity.data_dir]
              end
@@ -134,6 +137,7 @@ module ReviewNotes
       else
         facts.each { |key, value| @out.puts("#{key.ljust(14)}#{value.nil? ? "-" : value}") unless key == "warning" && value.nil? }
       end
+      identity.warnings.each { |warning| @err.puts("warning: #{warning}") } # I4: warns, never fails
       0
     end
 
@@ -225,7 +229,18 @@ module ReviewNotes
       span.attributes.merge!(attributes.transform_keys { |key| "#{@prefix}.feedback.#{key}" })
       span.attributes["#{@prefix}.driver"] = runner.fetch("driver", "unknown")
       span.attributes["gen_ai.agent.name"] = runner["agent"] if runner["agent"]
+      span.attributes.merge!(Trace.identity_attributes(span_identity, @prefix))
       span
+    end
+
+    # I7: the checkout the command runs in, as whoami gives it (agent included
+    # when it is a valid name); none outside git.
+    def span_identity
+      return nil unless identity.in_git?
+
+      found = { "org" => identity.org, "repo" => identity.repo, "worktree" => identity.worktree, "branch" => identity.branch }
+      agent = identity.agent
+      AGENT.match?(agent) ? found.merge("agent" => agent) : found
     end
 
     # Runs the write; 0 when it's taken, 1 when it's refused. The span goes to
