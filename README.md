@@ -21,7 +21,7 @@ pasted into its chat
 
 ## Notes in a feature worktree
 
-<img src="doc/images/notes-feature-worktree.png" width="600" alt="A pet shop's home page in development with the panel &quot;Notes on this page&quot; open. One note asks whether the shop opens on public holidays. Its thread: ack by home-page, handing it to the operator because the footer is the shared layout on main; a route; ack by petstore-dev; fixed in 4b7e21c with a reply. A badge in the bottom-left corner reads &quot;home-page · agent/home-page · home-page · ff home-v2 · 89cc95f&quot;.">
+<img src="doc/images/notes-feature-worktree.png" width="600" alt="A pet shop's home page in development with the panel &quot;Notes on this page&quot; open. One note asks whether the shop opens on public holidays. Its thread: ack by home-page, handing it to the operator because the footer is the shared layout on main; routed to petstore-dev; ack by petstore-dev; fixed in 4b7e21c with a reply. A badge in the bottom-left corner reads &quot;home-page · agent/home-page · home-page · ff home-v2 · 43a54f0&quot;.">
 
 The note went to the agent on `agent/home-page`, which handed it to the
 operator on main; the fix came back with its commit. The badge names the
