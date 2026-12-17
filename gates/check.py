@@ -2,7 +2,7 @@
 """Conformance gate for the review-notes wire spec (spec.org). Standard library only.
 
   python3 gates/check.py --self-test
-  python3 gates/check.py --url http://127.0.0.1:PORT/ --data-dir DIR [--base /api/feedback] [--off-url URL]
+  python3 gates/check.py --url http://127.0.0.1:PORT/ --data-dir DIR [--base /api/feedback] [--off-url URL] [--slow]
 
 Exit 0 pass, 1 a rule failed (one line each, rule first), 2 could not check (never a pass).
 It checks E W R N A S V C T from outside: HTTP, and the files in the data dir. Not P or O (G1).
@@ -13,6 +13,7 @@ import contextlib
 import datetime
 import http.client
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -31,6 +32,9 @@ CAPS = MANIFEST["caps"]
 PATTERNS = {name: re.compile(pattern) for name, pattern in MANIFEST["patterns"].items()}
 SPAN = MANIFEST["span"]
 WAIT_S = 3
+T4_CAP, T4_WINDOW_S = 60, 60  # T4: spans per problem word per fixed window; the self-test shortens the window
+T4_BURST, T4_OTHER = 150, 70  # refusals the T4 check sends: W2's, then bad JSON
+T4_WORDS = ("host", "origin")  # T3's words for W1 and W2
 NOTE_KEYS = {"record", "id", "time", "trace_id", "status", "untrusted", "kind", "target", "path", "text", "strokes",
              "for", "delivered", "build", "page_build", "selector", "rect", "snapshot", "pixmap", "about_trace",
              "flags", "flags_overridden", "flags_source", "capture", "driver", "run", "agent", "images",
@@ -40,6 +44,9 @@ NOTE_REQUIRED = {"record", "id", "time", "trace_id", "status", "untrusted", "kin
 RUNNER_KEYS = ("driver", "run", "agent", "gen_ai.agent.name")  # N11: never allowed in where, nor <p>.*
 STATUS_KEYS = {"record", "id", "time", "trace_id", "status", "untrusted", "driver", "sha", "reply", "run", "agent"}
 STATUS_REQUIRED = {"record", "id", "time", "trace_id", "status", "untrusted", "driver"}
+ROUTE_KEYS = {"record", "id", "time", "trace_id", "for", "delivered", "untrusted", "driver", "run", "agent"}
+ROUTE_REQUIRED = {"record", "id", "time", "trace_id", "for", "untrusted", "driver"}
+IDENTITY_REQUIRED, IDENTITY_OPTIONAL = ("org", "repo", "worktree"), ("branch", "agent", "operator")
 
 
 class CannotCheck(Exception):
@@ -127,9 +134,10 @@ class Client:
 
 
 class Gate:
-    def __init__(self, url, data_dir, base, off_url=None):
+    def __init__(self, url, data_dir, base, off_url=None, slow=False):
         self.client, self.data, self.base = Client(url, base), pathlib.Path(data_dir), base
         self.off = Client(off_url, base) if off_url else None
+        self.slow, self.t4_mark = slow, 0
         self.failures, self.notes, self.prefix, self.claim = [], [], "app", {}
         self.where = {"params": {}, "hash": None}  # the claim's list (R1, N11), compiled
         self.tag = secrets.token_hex(3)
@@ -146,9 +154,10 @@ class Gate:
             self.fail(rule, message)
         return bool(condition)
 
-    def context(self, trace=None, parent=None, driver="ops"):
-        return {"traceparent": f"00-{trace or secrets.token_hex(16)}-{parent or secrets.token_hex(8)}-01",
-                "baggage": f"{self.prefix}.driver={driver},{self.prefix}.run={self.run},gen_ai.agent.name=rn-check"}
+    def context(self, trace=None, parent=None, driver="ops", agent="rn-check"):
+        """The runner in baggage (T). agent=None names no agent: the reviewer, as S6 reads it."""
+        baggage = f"{self.prefix}.driver={driver},{self.prefix}.run={self.run}" + (f",gen_ai.agent.name={agent}" if agent else "")
+        return {"traceparent": f"00-{trace or secrets.token_hex(16)}-{parent or secrets.token_hex(8)}-01", "baggage": baggage}
 
     def lines(self, path):
         try:
@@ -228,6 +237,38 @@ class Gate:
             self.expect(rule, len(self.records()) == before, f"{why}: refused, but a record was written")
         return reply
 
+    def spans_since(self, mark, problem):
+        """T4: the spans with this problem word among traces.jsonl's lines from line `mark` on."""
+        return [s for s in self.lines(self.data / "traces.jsonl")[mark:]
+                if (s.get("attributes") or {}).get(f"{self.prefix}.feedback.problem") == problem]
+
+    def settled_spans(self, mark, problem):
+        """Wait for a server that writes spans late (WAIT_S), until their number stops changing."""
+        deadline, last = time.time() + WAIT_S, None
+        while True:
+            found = self.spans_since(mark, problem)
+            if len(found) == last or time.time() > deadline:
+                return found
+            last = len(found)
+            time.sleep(0.2)
+
+    @staticmethod
+    def started(span):
+        value = span.get("start_time_unix_nano")
+        return value if isinstance(value, int) else 0
+
+    def settle_t4(self):
+        """T4: a gate run just before this one may have filled a window, and check_guard needs its W1 and W2 spans.
+        A window ends at most T4_WINDOW_S after the last span written in it, so wait for that once."""
+        traces = self.lines(self.data / "traces.jsonl")
+        last = max((self.started(s) for s in traces
+                    if (s.get("attributes") or {}).get(f"{self.prefix}.feedback.problem") in T4_WORDS), default=0)
+        wait = (last + T4_WINDOW_S * 10 ** 9 - time.time_ns()) / 1e9 + 0.5
+        if last and wait > 0:
+            self.notes.append(f"T4 waited {wait:.0f} s for a window that an earlier run filled")
+            time.sleep(min(wait, T4_WINDOW_S + 0.5))
+        self.t4_mark = len(self.lines(self.data / "traces.jsonl"))
+
     # --- checks
 
     def preflight(self):
@@ -254,6 +295,9 @@ class Gate:
                     f"the claim's owner is {claim.get('owner')!r}, not an agent name or absent")
         self.expect("R", reply.headers.get("cache-control") == "no-store", "the claim has no Cache-Control: no-store")
         self.read_where_list(claim.get("where"))
+        if "identity" in claim:  # R1: optional, absent when the app doesn't know it; never null
+            self.expect("R1", identity_shaped(claim["identity"]),
+                        f"the claim's identity is {claim['identity']!r}, not {{\"org\", \"repo\", \"worktree\", \"branch\"?, \"agent\"?, \"operator\"?}} of strings")
 
         probe = self.post(self.body(text=f"rn-check {self.tag} preflight"))
         answer = probe.json() or {}
@@ -634,11 +678,34 @@ class Gate:
         self.expect("C3", cut.status == 201 and 0 < len(stored) <= CAPS["snapshot"], f"a long snapshot got {cut.status}, {len(stored)} stored")
         self.expect("C3", "<script" not in stored.lower() and "evil" not in stored.lower(), "an unclosed script survived the cut")
         for piece in ("<script>", "<!--", "<a b='", "<a " + "x" * 50):
-            started = time.time()
-            reply = self.post(self.body(snapshot=piece * (2_000_000 // len(piece))))
-            took = time.time() - started
+            body = self.body(snapshot=piece * (2_000_000 // len(piece)))
+            reply, took = self.timed_post(body)
+            why = self.c3_retry_reason(reply, took)
+            if why:
+                first = f"{reply.status} in {took:.1f} s" + (f" ({reply.body.decode(errors='replace')[:80]})" if reply.status == 0 else "")
+                time.sleep(0.5)
+                reply, took = self.timed_post(body)
+                self.notes.append(f"C3 retried a 2 MB snapshot of {piece[:8]!r} once, {why}: first {first}, "
+                                  f"then {reply.status} in {took:.1f} s (1-minute load {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores)")
+            # the assertion is the same with or without the retry: 201, in under 1 s
             self.expect("C3", reply.status == 201 and took < 1.0,
-                        f"a 2 MB snapshot of {piece[:8]!r} got {reply.status} in {took:.1f} s, not 201 in under 1 s")
+                        f"a 2 MB snapshot of {piece[:8]!r} got {reply.status} in {took:.1f} s, not 201 in under 1 s"
+                        + (f" (no answer: {reply.body.decode(errors='replace')[:80]})" if reply.status == 0 else ""))
+
+    def timed_post(self, body):
+        started = time.time()
+        reply = self.post(body)
+        return reply, time.time() - started
+
+    @staticmethod
+    def c3_retry_reason(reply, took):
+        """Gate flake (.meta/handoff.org): under load a 2 MB post once got no answer at all. Retry once, and only when
+        the first try says nothing about the server: no HTTP answer, or a slow 201 while the box is over its core count."""
+        if reply.status == 0:
+            return "no HTTP answer"
+        if reply.status == 201 and took >= 1.0 and os.getloadavg()[0] > (os.cpu_count() or 1):
+            return "slow while the load was over the core count"
+        return None
 
     def check_routing(self):
         one, two, gone = (f"rn-check-{self.tag}-{n}" for n in ("one", "two", "gone"))
@@ -769,6 +836,126 @@ class Gate:
         self.expect("A9", isinstance(stored, dict) and stored.get("owner") == owner and utc(stored.get("time")),
                     f"owner.json holds {stored!r}")
 
+    def route(self, note_id, body, headers=None):
+        return self.client.send("POST", f"/{note_id}/route", body, {**self.context(), **(headers or {})})
+
+    def check_route(self):
+        """R6, S5: re-address a note it filed to a second agent (spec.org Changes, 0.4.0-draft.2)."""
+        first, second, nobody = (f"rn-check-{self.tag}-{n}" for n in ("from", "to", "nobody"))
+        self.register(first)
+        self.register(second)
+        page = f"/rn-check-{self.tag}/route"
+        filed = self.post(self.body(path=page, **{"for": {"agent": first}}))
+        note_id = (filed.json() or {}).get("id")
+        if not self.expect("A3", filed.status == 201 and (filed.json() or {}).get("delivered") == [first],
+                           f"a note for {first} got {filed.status} {filed.body[:80]!r}, not 201 delivered to it"):
+            return
+        original = {key: value for key, value in (self.note_record(note_id) or {}).items() if key != "delivered"}
+        self.expect("S1", self.status(note_id, {"status": "ack"}).status == 200, "an ack before the route wasn't taken")
+
+        trace, before = secrets.token_hex(16), len(self.records(note_id))
+        reply = self.route(note_id, {"agent": second}, self.context(trace=trace))
+        answer = reply.json() if isinstance(reply.json(), dict) else {}
+        if not self.expect("R6", reply.status == 200 and answer.get("record") == "route" and answer.get("id") == note_id
+                           and answer.get("for") == {"agent": second},
+                           f"a route to {second} got {reply.status} {reply.body[:120]!r}, not 200 with the route record"):
+            return
+        self.expect("R", reply.headers.get("cache-control") == "no-store", "a route's answer has no Cache-Control: no-store")
+        added = self.records(note_id)[before:]
+        stored = added[-1] if added else {}
+        self.expect("S5", [r.get("record") for r in added] == ["route"], f"a route added {[r.get('record') for r in added]} to feedback.jsonl, not one route")
+        self.expect("R6", stored == answer, "the route's answer isn't the stored record")
+        self.expect("S5", ROUTE_REQUIRED <= set(stored) <= ROUTE_KEYS, f"the route record's keys are {sorted(stored)}")
+        self.expect("S5", stored.get("untrusted") is True and utc(stored.get("time")) and stored.get("trace_id") == trace
+                    and (stored.get("driver"), stored.get("run")) == ("ops", self.run) and stored.get("delivered", [second]) == [second],
+                    f"the route record isn't what was sent: {stored}")
+        self.expect("S5", self.note_record(note_id) == {**original, "delivered": [first]}, "the route edited the note's record")
+        moved = self.in_inbox(self.inbox(second), note_id)
+        self.expect("S5", moved == [{**original, "for": {"agent": second}}],
+                    f"{second}'s inbox has {len(moved)} lines for the note, not its record with the new for and no delivered")
+        self.expect("S5", self.in_inbox(self.inbox(first), note_id) == [original], f"{first}'s inbox lost the note's original line")
+
+        answer = self.read_notes(page)
+        note = next((n for n in answer["notes"] if n.get("id") == note_id), None)
+        if self.expect("V1", note, "the routed note isn't read back on its path"):
+            history = note.get("history") if isinstance(note.get("history"), list) else []
+            self.expect("V2" if "for" not in note else "S5", note.get("for") == {"agent": second},
+                        f"read back, the routed note is for {note.get('for', 'nobody: no for')!r}, not {second}")
+            self.expect("S2", note.get("status") == "open", f"read back, an ack'ed note routed since is {note.get('status')!r}, not open")
+            self.expect("V2", history and history[-1] == shown_history([stored])[0] and history == shown_history(self.records(note_id)),
+                        f"read back, the history is {history!r}, not its records with the route last")
+
+        self.status(note_id, {"status": "reopened"}, self.context(driver="agent", agent=second))  # S6: the routed agent may
+        reopened = {agent: [r for r in self.in_inbox(self.inbox(agent), note_id, "status") if r.get("status") == "reopened"]
+                    for agent in (first, second)}
+        self.expect("S5", (len(reopened[first]), len(reopened[second])) == (0, 1),
+                    f"reopened after a route reached {first} {len(reopened[first])} times and {second} {len(reopened[second])}, not {second} once")
+
+        before = len(self.records())
+        for target, body, expected, why in (("fb-" + "0" * 16, {"agent": second}, 404, "an unknown id"),
+                                            ("fb-xyz", {"agent": second}, 404, "an id that isn't valid"),
+                                            (note_id, {"agent": nobody}, 400, "an agent that isn't registered"),
+                                            (note_id, {"agent": "Bad Name"}, 400, "an agent name with a space"),
+                                            (note_id, {"agent": "../x"}, 400, "an agent name that is a path"),
+                                            (note_id, {"agent": ["x"]}, 400, "an agent that isn't a string"),
+                                            (note_id, {}, 400, "no agent")):
+            reply = self.route(target, body)
+            if self.expect("R6", reply.status == expected, f"a route with {why} got {reply.status}, not {expected}"):
+                error = reply.json().get("error") if isinstance(reply.json(), dict) else None
+                self.expect("R", isinstance(error, dict) and isinstance(error.get("message"), str),
+                            f"a route with {why}: the {expected} isn't {{\"error\": {{\"message\"}}}}")
+        self.expect("R6", len(self.records()) == before, "a refused route was stored")
+        before = len(self.records())
+        for headers, expected, rule in (({"Host": "evil.example"}, 421, "W1"), ({"Origin": "http://evil.example"}, 403, "W2"),
+                                        ({"Content-Type": "text/plain"}, 415, "W3")):
+            reply = self.route(note_id, {"agent": second}, headers)
+            self.expect(rule, reply.status == expected, f"a route with {headers} got {reply.status}, not {expected}")
+        self.expect("W5", len(self.records()) == before, "a route refused by W was stored")
+        self.unregister(first)
+        self.unregister(second)
+
+    def check_route_status(self):
+        """S6, R4 409: after a route only the routed agent, or the reviewer (no agent named), writes a status (0.4.0-draft.4)."""
+        first, second, third = (f"rn-check-{self.tag}-{n}" for n in ("was", "now", "next"))
+        for agent in (first, second, third):
+            self.register(agent)
+        filed = self.post(self.body(path=f"/rn-check-{self.tag}/route-status", **{"for": {"agent": first}}))
+        note_id = (filed.json() or {}).get("id") if isinstance(filed.json(), dict) else None
+        if not self.expect("A3", filed.status == 201 and note_id, f"a note for {first} got {filed.status}, not 201"):
+            return
+        inboxes = (self.inbox(first), self.inbox(second), self.inbox(third))
+
+        def written():
+            return len(self.records()), [len(self.lines(place)) for place in inboxes]
+
+        def refused(agent, why):
+            before = written()
+            reply = self.status(note_id, {"status": "reopened"}, self.context(driver="agent", agent=agent))
+            if self.expect("S6", reply.status == 409, f"{why}: a status from {agent} got {reply.status}, not 409"):
+                error = reply.json().get("error") if isinstance(reply.json(), dict) else None
+                self.expect("R", isinstance(error, dict) and isinstance(error.get("message"), str),
+                            f"{why}: the 409 isn't {{\"error\": {{\"message\"}}}}")
+            self.expect("S6", written() == before, f"{why}: a status from {agent}, which S6 refuses, wrote a record or an inbox line")
+
+        def taken(agent, status, why):
+            reply = self.status(note_id, {"status": status}, self.context(driver="agent", agent=agent))
+            last = self.records(note_id)[-1]
+            self.expect("S6", reply.status == 200 and last.get("record") == "status" and last.get("status") == status
+                        and last.get("agent") == agent and (agent is not None or "agent" not in last),
+                        f"{why}: a status {status} from {agent or 'the reviewer (no agent named)'} got {reply.status}, not 200 and stored")
+
+        for target, why in ((second, "after a route"), (third, "after a second route")):
+            reply = self.route(note_id, {"agent": target})
+            if not self.expect("R6", reply.status == 200, f"a route to {target} got {reply.status}, not 200"):
+                return
+            stale = first if target == second else second
+            refused(stale, why)
+            taken(target, "ack", why)
+            taken(None, "reopened", why)
+            refused(stale, f"{why}, once the routed agent and the reviewer wrote")
+        for agent in (first, second, third):
+            self.unregister(agent)
+
     def check_statuses(self, note_id, agent, missing, unrouted):
         if not note_id:
             return
@@ -843,11 +1030,11 @@ class Gate:
         self.expect("V1", ids(answer) == [answered] and answer.get("total") == 1, f"a read gave {len(ids(answer))} notes, not the one on exactly that path")
         note = next((n for n in answer["notes"] if n.get("id") == answered), {})
         stored = self.note_record(answered) or {}
-        self.expect("V2", set(note) == {"id", "time", "kind", "text", "status", "history"}, f"a note read back has the keys {sorted(note)}")
+        self.expect("V2", set(note) == {"id", "time", "kind", "text", "status", "for", "history"}, f"a note read back has the keys {sorted(note)}")
         self.expect("V2", all(note.get(key) == stored.get(key) for key in ("time", "kind", "text")) and note.get("status") == "fixed",
                     f"a note read back isn't the stored one with its current status ({note.get('status')!r})")
-        history = [{key: record[key] for key in ("status", "time", "sha", "reply", "agent") if key in record}
-                   for record in self.records(answered) if record.get("record") == "status"]
+        self.expect("V2", note.get("for") == stored.get("for"), f"a note read back has for {note.get('for')!r}, not its target {stored.get('for')!r}")
+        history = shown_history(self.records(answered))
         self.expect("V2", note.get("history") == history, "a note's history isn't its status records in order, with only their shown keys")
 
         unseen = f"/rn-check-{secrets.token_hex(8)}-unseen"
@@ -928,6 +1115,72 @@ class Gate:
                     "parallel notes were lost from the inbox or feedback.jsonl")
         self.unregister(agent)
 
+    def check_refusal_cap(self):
+        """T4: at most T4_CAP spans per W1/W2 problem word in a fixed window from the first; the rest counted, and the
+        first span after the window carries <p>.feedback.dropped. Other refusals keep a span each (T3).
+        The windows are read from the span times since settle_t4 (a fresh window then): greedily, each starts at the
+        first span at or after the end of the last. The burst runs inside one window: if the current one ends within
+        burst_s, it waits for it to end, so the burst starts a new one."""
+        window, cap, problem = T4_WINDOW_S * 10 ** 9, T4_CAP, "origin"
+        start, in_window = None, 0
+        for span in sorted(self.spans_since(self.t4_mark, problem), key=self.started):
+            if start is None or self.started(span) >= start + window:
+                start, in_window = self.started(span), 0
+            in_window += 1
+        self.expect("T4", in_window <= cap, f"{in_window} {problem!r} spans in one window before the burst, over {cap}")
+        burst_s = min(5.0, T4_WINDOW_S / 2)
+        if start is not None and time.time_ns() + burst_s * 1e9 >= start + window:
+            time.sleep(max(0.0, (start + window - time.time_ns()) / 1e9) + 0.25)
+            start, in_window = None, 0
+
+        mark = len(self.lines(self.data / "traces.jsonl"))
+        foreign = {**self.context(driver="human"), "Origin": "http://evil.example"}
+        for number in range(T4_BURST):
+            reply = self.client.send("POST", body=self.body(), headers=foreign)
+            if reply.status != 403:
+                return  # W2's own check reports it
+        burst = sorted(self.settled_spans(mark, problem), key=self.started)
+        if not burst:
+            return  # T3's check reports a refusal with no span
+        start = self.started(burst[0]) if start is None else start
+        if self.started(burst[-1]) >= start + window:
+            self.notes.append(f"T4 not checked: {T4_BURST} refusals outlasted the {T4_WINDOW_S} s window")
+            return
+        written = in_window + len(burst)
+        self.expect("T4", written <= cap, f"{T4_BURST} refusals with a foreign Origin, and the window holds {written} "
+                                          f"{problem!r} spans, over {cap}")
+
+        # per word: W1's word still has room
+        mark_host = len(self.lines(self.data / "traces.jsonl"))
+        reply = self.client.send("POST", body=self.body(), headers={**self.context(driver="human"), "Host": "evil.example",
+                                                                     "Origin": "http://evil.example", "Sec-Fetch-Site": "same-origin"})
+        self.expect("T4", reply.status != 421 or self.settled_spans(mark_host, "host"),
+                    f"a foreign Host right after {T4_BURST} foreign Origins left no 'host' span: the cap is per problem word")
+
+        # other refusals: a span each
+        mark_json = len(self.lines(self.data / "traces.jsonl"))
+        for number in range(T4_OTHER):
+            self.post(raw="{")
+        json_spans = self.settled_spans(mark_json, "json")
+        self.expect("T4", not json_spans or len(json_spans) >= T4_OTHER,
+                    f"{T4_OTHER} notes of malformed JSON left {len(json_spans)} 'json' spans: only W1 and W2 are capped")
+
+        if not self.slow:
+            self.notes.append("T4 dropped not checked: no --slow")
+            return
+        time.sleep(max(0.0, (start + window - time.time_ns()) / 1e9) + 0.25)
+        mark_after = len(self.lines(self.data / "traces.jsonl"))
+        self.client.send("POST", body=self.body(), headers=foreign)
+        after = self.settled_spans(mark_after, problem)
+        if not after:
+            return  # T3
+        # every refusal in the window before the burst was written (in_window <= cap), so only the burst lost any
+        expected = T4_BURST - len(burst)
+        got = (after[0].get("attributes") or {}).get(f"{self.prefix}.feedback.dropped")
+        if expected:
+            self.expect("T4", got == expected and type(got) is int,
+                        f"the first {problem!r} span after the window has feedback.dropped {got!r}, not {expected}")
+
     def check_files(self):
         for name in ("feedback.jsonl", "traces.jsonl", "inbox/_unrouted.jsonl"):
             broken = [r for r in self.lines(self.data / name) if str(r.get("record", "")).startswith("not ")]
@@ -959,13 +1212,14 @@ class Gate:
             with contextlib.suppress(OSError):
                 target.unlink()
         for note_id in self.filed:
-            self.client.send("POST", "/" + note_id, {"status": "wontfix", "reply": "conformance gate"}, self.context())
+            self.client.send("POST", "/" + note_id, {"status": "wontfix", "reply": "conformance gate"}, self.context(agent=None))  # S6
 
     def run_all(self):
         self.preflight()
         try:
+            self.settle_t4()
             for check in (self.check_guard, self.check_routes, self.check_note, self.check_fields, self.check_ran, self.check_where, self.check_limits,
-                          self.check_snapshot, self.check_routing, self.check_owner, self.check_read, self.check_concurrent, self.check_off, self.check_files):
+                          self.check_snapshot, self.check_routing, self.check_owner, self.check_route, self.check_route_status, self.check_read, self.check_concurrent, self.check_refusal_cap, self.check_off, self.check_files):
                 try:
                     check()
                 except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:
@@ -978,6 +1232,26 @@ class Gate:
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def identity_shaped(identity):
+    """R1's identity (I1): org, repo and worktree are non-empty strings; branch, agent and operator, when there, are strings; operator is an agent name."""
+    return (isinstance(identity, dict) and set(identity) <= {*IDENTITY_REQUIRED, *IDENTITY_OPTIONAL}
+            and all(isinstance(identity.get(key), str) and identity[key] for key in IDENTITY_REQUIRED)
+            and all(isinstance(identity[key], str) for key in IDENTITY_OPTIONAL if key in identity)
+            and ("operator" not in identity or bool(PATTERNS["agent"].match(identity["operator"]))))
+
+
+def shown_history(records):
+    """V2: a note's status and route records in order, each with only the keys it shows."""
+    shown = []
+    for record in records:
+        if record.get("record") == "status":
+            shown.append({key: record[key] for key in ("status", "time", "sha", "reply", "agent") if key in record})
+        elif record.get("record") == "route":
+            shown.append({"route": (record.get("for") or {}).get("agent"), "time": record.get("time"),
+                          **({"agent": record["agent"]} if "agent" in record else {})})
+    return shown
 
 
 def utc(value):
@@ -997,6 +1271,7 @@ def main():
     parser.add_argument("--data-dir")
     parser.add_argument("--off-url")
     parser.add_argument("--base", default=MANIFEST["base"])
+    parser.add_argument("--slow", action="store_true", help=f"also check T4's dropped count: waits up to {T4_WINDOW_S} s")
     options = parser.parse_args()
     if options.self_test:
         sys.path.insert(0, str(HERE))
@@ -1007,7 +1282,7 @@ def main():
     try:
         if not pathlib.Path(options.data_dir).is_dir():
             raise CannotCheck(f"G3: no data dir at {options.data_dir}")
-        gate = Gate(options.url, options.data_dir, options.base, options.off_url)
+        gate = Gate(options.url, options.data_dir, options.base, options.off_url, options.slow)
         failures = gate.run_all()
     except CannotCheck as problem:
         print(f"cannot check: {problem}", file=sys.stderr)

@@ -37,8 +37,8 @@ BASE = MANIFEST["base"]
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f]")
 BUILD = {"sha": "5e1f7e57"}
-RULES = ("E1 E2 W1 W2 W3 W4 W5 W6 R1 R2 R3 R4 R5 N1 N2 N3 N4 N5 N6 N7 N8 N9 N10 N11 A1 A2 A3 A4 A5 A6 A7 A8 A9 "
-         "S1 S2 S3 S4 V1 V2 V3 V4 V5 V6 V7 C1 C2 C3 C4 C5 T1 T2 T3").split()
+RULES = ("E1 E2 W1 W2 W3 W4 W5 W6 R1 R2 R3 R4 R5 R6 N1 N2 N3 N4 N5 N6 N7 N8 N9 N10 N11 A1 A2 A3 A4 A5 A6 A7 A8 A9 "
+         "S1 S2 S3 S4 S5 S6 V1 V2 V3 V4 V5 V6 V7 C1 C2 C3 C4 C5 T1 T2 T3 T4").split()
 
 
 def matches(name, value):
@@ -80,10 +80,11 @@ class Honest:
     prefix = "app"
     allowed_params, allowed_hash = {}, None  # N11: the app's list, empty by default
 
-    def __init__(self, data, on=True, provider=None, owner=None, evaluate=None):
+    def __init__(self, data, on=True, provider=None, owner=None, evaluate=None, identity=None):
         self.data, self.on, self.provider = pathlib.Path(data), on, provider
-        self.owner, self.evaluate = owner, evaluate
+        self.owner, self.evaluate, self.identity = owner, evaluate, identity
         self.lock, self.pins = threading.Lock(), collections.OrderedDict()
+        self.windows = {}  # T4: word -> [start ns, spans written, refusals not written]
         if on and owner:
             self.take_ownership()
 
@@ -171,6 +172,8 @@ class Honest:
             handler = {"GET": self.capture}.get(request.method)
         elif re.fullmatch(r"/[^/]+", request.rest):
             handler = {"POST": self.take_status}.get(request.method)
+        elif re.fullmatch(r"/[^/]+/route", request.rest):
+            handler = {"POST": self.take_route}.get(request.method)
         else:
             raise Refusal(404, "not-found", "no such route")
         if handler is None:
@@ -185,7 +188,11 @@ class Honest:
         return {"spec": MANIFEST["spec"], "prefix": self.prefix, "targets": ["dom"] + (["pixmap"] if self.provider else []),
                 "caps": CAPS, "agents": [{"agent": name, "features": entry["features"]}
                                          for name, entry in sorted(self.registrations().items())],
-                **({"owner": self.owner} if self.owner else {}), "where": self.where_list()}
+                **({"owner": self.owner} if self.owner else {}), "where": self.where_list(),
+                **({"identity": self.identity_value()} if self.identity else {})}
+
+    def identity_value(self):
+        return dict(self.identity)
 
     def where_list(self):
         return {"params": dict(self.allowed_params), **({"hash": self.allowed_hash} if self.allowed_hash else {})}
@@ -248,6 +255,8 @@ class Honest:
             return NAMES["note" if request.method == "POST" else "read" if self.is_read(request) else "claim"], BASE
         if request.rest == "/capture":
             return NAMES["capture"], BASE + "/capture"
+        if request.rest.endswith("/route"):
+            return "review.feedback.route", BASE + "/{id}/route"  # T2 names no route span yet
         return NAMES["status"], BASE + "/{id}"
 
     def span_status(self, problem):
@@ -256,7 +265,38 @@ class Honest:
     def shape_span(self, span, request):
         return span
 
+    refusal_window_ns = 60 * 10 ** 9  # T4; the self-test shortens it
+
+    def refusal_cap(self):
+        return 60
+
+    def window_key(self, problem):
+        """T4: the refusals of W1 and W2 are capped, each word on its own; None is not capped."""
+        return problem if problem in ("host", "origin") else None
+
+    def dropped_attribute(self, dropped):
+        return {f"{self.prefix}.feedback.dropped": dropped} if dropped else {}
+
+    def refusal_room(self, problem, started):
+        """T4: None when this span is one too many, else the attributes it adds."""
+        key = self.window_key(problem)
+        if key is None:
+            return {}
+        with self.lock:
+            window = self.windows.get(key)
+            if window is None or started >= window[0] + self.refusal_window_ns:
+                self.windows[key] = [started, 1, 0]
+                return self.dropped_attribute(window[2] if window else 0)
+            if window[1] < self.refusal_cap():
+                window[1] += 1
+                return {}
+            window[2] += 1
+            return None
+
     def write_span(self, request, started, status, problem):
+        room = self.refusal_room(problem, started) if problem else {}
+        if room is None:
+            return
         name, route = self.span_route(request)
         attributes = {f"{self.prefix}.feedback.{key}": value for key, value in request.attributes.items() if value is not None}
         attributes.update({"http.request.method": request.method, "http.response.status_code": status, "url.path": route,
@@ -267,6 +307,7 @@ class Honest:
             attributes["gen_ai.agent.name"] = request.runner["agent"]
         if problem:
             attributes[f"{self.prefix}.feedback.problem"] = problem
+            attributes.update(room)
         span = {"trace_id": request.trace, "span_id": request.span_id, "name": name, "kind": "server",
                 "start_time_unix_nano": started, "end_time_unix_nano": max(started, time.time_ns()),
                 "status": self.span_status(problem), "resource": {"service.name": "review-notes-selftest"},
@@ -806,10 +847,13 @@ class Honest:
             record["sha"] = body["sha"]
         if "reply" in body:
             record["reply"] = self.field_reply(body["reply"])
-        record = self.shape_status(record)
         with self.locked():
+            target = self.status_target(note)
+            if target is not None and self.status_refused(record, target):
+                self.refuse_status(record, target)
+            record = self.shape_status(record)
             if self.reaches_inbox(status):
-                self.deliver(record, note["delivered"], self.registrations())
+                self.deliver(record, self.current_delivered(note), self.registrations())
             self.append(self.data / "feedback.jsonl", record)
         request.attributes.update(id=note["id"], status=status)
         return self.json_answer(200, self.status_answer(record))
@@ -817,7 +861,78 @@ class Honest:
     def shape_status(self, record):
         return record
 
+    def status_target(self, note):
+        """S6: after a route, the agent the last route names; None before any route."""
+        routes = self.routes_of(note["id"])
+        return routes[-1]["for"]["agent"] if routes else None
+
+    def status_refused(self, record, target):
+        """S6: a runner that names another agent. No agent named is the reviewer, always taken."""
+        return "agent" in record and record["agent"] != target
+
+    def refuse_status(self, record, target):
+        raise Refusal(409, "conflict", f"this note is for {target}; route it to send it elsewhere")
+
     def status_answer(self, record):
+        return record
+
+    def routes_of(self, note_id):
+        with contextlib.suppress(OSError), open(self.data / "feedback.jsonl", "rb") as lines:
+            return [record for record in map(json.loads, (line for line in lines if note_id.encode() in line))
+                    if record.get("id") == note_id and record.get("record") == "route"]
+        return []
+
+    def current_delivered(self, note):
+        """S5: from a route on, the note's delivered is the route's."""
+        routes = self.routes_of(note["id"])
+        return routes[-1].get("delivered", []) if routes else note["delivered"]
+
+    # --- R6, S5
+
+    def unknown_route(self, note_id):
+        raise Refusal(404, "not-found", "no such note")
+
+    def route_name_ok(self, agent):
+        return matches("agent", agent)
+
+    def route_target_ok(self, agent, agents):
+        return agent in agents
+
+    def route_line(self, note, agent):
+        return {**self.inbox_line(note), "for": {"agent": agent}}
+
+    def route_deliver(self, note, line, agent, agents):
+        try:
+            self.write_inbox(agents[agent], line)
+            return [agent]
+        except (OSError, KeyError):
+            return []
+
+    def take_route(self, request):
+        note_id = request.rest[1:-len("/route")]
+        note = self.find_note(note_id) or self.unknown_route(note_id)
+        body = self.parse(self.read_body(request, self.body_limit("status_bytes")))
+        agent = body.get("agent")
+        if not self.route_name_ok(agent):
+            raise invalid("agent isn't an agent name")
+        record = {"record": "route", "id": note["id"], "time": utc_now(), "trace_id": request.trace, "for": {"agent": agent},
+                  "untrusted": True, **request.runner}
+        with self.locked():
+            agents = self.registrations()
+            if not self.route_target_ok(agent, agents):
+                raise invalid("agent isn't registered")
+            delivered = self.route_deliver(note, self.route_line(note, agent), agent, agents)
+            if delivered:
+                record["delivered"] = delivered
+            record = self.shape_route(record)
+            self.append(self.data / "feedback.jsonl", record)
+        request.attributes.update(id=note["id"])
+        return self.json_answer(200, self.route_answer(record))
+
+    def shape_route(self, record):
+        return record
+
+    def route_answer(self, record):
         return record
 
     # --- V
@@ -851,7 +966,15 @@ class Honest:
         return [e for e in newest if not self.is_closed(e)] + [e for e in newest if self.is_closed(e)]
 
     def is_closed(self, entry):
-        return bool(entry[1]) and entry[1][-1]["status"] in MANIFEST["statuses"]["closed"]
+        return self.current_status(entry[1]) in MANIFEST["statuses"]["closed"]
+
+    def current_status(self, history):
+        """S2: the last status record's, or open if there is none or a route follows it."""
+        return "open" if not history or history[-1]["record"] == "route" else history[-1]["status"]
+
+    def current_for(self, note, history):
+        routes = [record for record in history if record["record"] == "route"]
+        return routes[-1]["for"] if routes else note["for"]
 
     def read_limit(self):
         return MANIFEST["read_limit"]
@@ -861,11 +984,15 @@ class Honest:
                 "notes": [self.shown_note(*entry) for entry in shown]}
 
     def shown_note(self, note, history):
-        return {**{key: note[key] for key in ("id", "time", "kind", "text")}, "status": history[-1]["status"] if history else "open",
-                "history": [self.shown_status(record) for record in history]}
+        return {**{key: note[key] for key in ("id", "time", "kind", "text")}, "status": self.current_status(history),
+                "for": self.current_for(note, history),
+                "history": [self.shown_status(r) if r["record"] == "status" else self.shown_route(r) for r in history]}
 
     def shown_status(self, record):
         return {key: record[key] for key in ("status", "time", "sha", "reply", "agent") if key in record}
+
+    def shown_route(self, record):
+        return {"route": record["for"]["agent"], "time": record["time"], **({"agent": record["agent"]} if "agent" in record else {})}
 
     def stored_notes(self):
         """[(note, its statuses)] in the file's order, and how many lines were neither."""
@@ -878,8 +1005,11 @@ class Honest:
                 continue
             try:
                 record = json.loads(line)
-                needed = {"note": ("id", "time", "kind", "text", "path"), "status": ("id", "time", "status")}[record["record"]]
+                needed = {"note": ("id", "time", "kind", "text", "path"), "status": ("id", "time", "status"),
+                          "route": ("id", "time")}[record["record"]]
                 if not all(isinstance(record[key], str) for key in needed):
+                    raise ValueError
+                if record["record"] == "route" and not isinstance(record["for"]["agent"], str):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
                 skipped += 1
@@ -1284,7 +1414,7 @@ def make_parent(self, entry, line):
 
 liar("creates an inbox's directory", "A4", also="A6", write_inbox=make_parent)
 liar("drops an unrouted note", "A5", also="A6 S4", write_unrouted=accept)
-liar("an inbox line says delivered", "A6", inbox_line=lambda self, record: {**record, "delivered": []})
+liar("an inbox line says delivered", "A6", also="S5", inbox_line=lambda self, record: {**record, "delivered": []})
 
 
 def strict_inbox(self, record, targets, agents):
@@ -1319,7 +1449,7 @@ liar("any status has a sha", "S1", check_sha=lambda self, status, body: None if 
      else Honest.check_sha(self, status, body))
 liar("answers with another record", "S2", status_answer=lambda self, record: {**record, "time": utc_now()})
 liar("a status isn't untrusted", "S2", shape_status=lambda self, record: {k: v for k, v in record.items() if k != "untrusted"})
-liar("reopened reaches nobody", "S4", reaches_inbox=lambda self, status: False)
+liar("reopened reaches nobody", "S4", also="S5", reaches_inbox=lambda self, status: False)
 liar("every status reaches the inbox", "S4", reaches_inbox=yes)
 
 # C
@@ -1394,7 +1524,7 @@ def loose_traceparent(self, value):
 
 liar("continues an all-zero trace", "T1", parse_traceparent=loose_traceparent)
 liar("loses the parent", "T1", shape_span=lambda self, span, request: {k: v for k, v in span.items() if k != "parent_span_id"})
-liar("always a new trace", "T1", also="R S2 T2 T3", parse_traceparent=lambda self, value: (secrets.token_hex(16), None))
+liar("always a new trace", "T1", also="R S2 S5 T2 T3", parse_traceparent=lambda self, value: (secrets.token_hex(16), None))
 
 
 def span_attributes(change):
@@ -1415,7 +1545,7 @@ def twice(self, span, request):
     return span
 
 
-liar("two spans for one note", "T2", shape_span=twice)
+liar("two spans for one note", "T2", also="T4", shape_span=twice)  # every refusal twice: 120 in a window
 liar("times in seconds", "T", shape_span=lambda self, span, request: {
     **span, "start_time_unix_nano": time.time(), "end_time_unix_nano": time.time()})
 liar("a null parent", "T", shape_span=lambda self, span, request: {**span, "parent_id": None})
@@ -1424,6 +1554,12 @@ liar("a refusal is OK", "T3", span_status=lambda self, problem: {"code": "OK"})
 liar("the problem is a sentence", "T3", shape_span=span_attributes(lambda attributes, request: "app.feedback.problem" in attributes
      and attributes.update({"app.feedback.problem": "refused: " + attributes["app.feedback.problem"]})))
 liar("a refused page picks its trace", "T3", forget_context=accept)
+liar("a span for every refusal", "T4", refusal_cap=lambda self: 10 ** 9)
+liar("caps every refusal", "T4", also="T3", window_key=lambda self, problem: problem)
+liar("one cap for all words", "T4", window_key=lambda self, problem: "W" if problem in ("host", "origin") else None)
+liar("never says how many it dropped", "T4", dropped_attribute=lambda self, dropped: {})
+liar("dropped counts the written ones too", "T4", dropped_attribute=lambda self, dropped: Honest.dropped_attribute(
+    self, dropped + self.refusal_cap() if dropped else 0))
 
 
 # A9
@@ -1501,13 +1637,63 @@ liar("total is what is shown", "V4", read_answer=lambda self, found, shown, skip
 liar("the oldest first", "V4", in_order=lambda self, entries: sorted(entries, key=self.is_closed))
 liar("by age alone", "V4", in_order=lambda self, entries: list(reversed(entries)))
 liar("needs-info counts as closed", "V4", is_closed=lambda self, entry: Honest.is_closed(self, entry)
-     or bool(entry[1]) and entry[1][-1]["status"] == "needs-info")
+     or self.current_status(entry[1]) == "needs-info")
 liar("no skipped count", "V5", read_answer=answer_with(skipped=None))
 liar("another site can read", "V6", guarded_read=lambda self, request: False)
 liar("looks at the path first", "V6", also="W1 T3", guard=loose_read)
 liar("reading marks a note", "V7", also="V2 V4", read_answer=marks_read)
 liar("the read's path is in its span", "V7", shape_span=span_attributes(lambda attributes, request: request.query
      and attributes.update({"url.query": request.query})))
+
+
+# R1 identity, R6, S5: a route re-addresses a note (0.4.0-draft.2)
+IDENTITY = {"org": "jwalsh", "repo": "pets", "worktree": "gate-route", "branch": "agent/gate-route", "agent": "keeper", "operator": "lead"}
+liar("identity is null", "R1", claim_value=claim_with(identity=None))
+liar("identity without a worktree", "R1", config=OWNED, identity_value=lambda self: {k: v for k, v in self.identity.items() if k != "worktree"})
+liar("identity's branch is a number", "R1", config=OWNED, identity_value=lambda self: {**self.identity, "branch": 7})
+liar("identity's operator isn't an agent name", "R1", config=OWNED, identity_value=lambda self: {**self.identity, "operator": "Lead Person"})
+liar("identity has a key R1 doesn't name", "R1", config=OWNED, identity_value=lambda self: {**self.identity, "host": "box"})
+liar("routes an unknown id", "R6", unknown_route=lambda self, note_id: {"id": note_id, "for": {}, "delivered": []})
+liar("routes to an unregistered agent", "R6", route_target_ok=yes)
+liar("an agent that isn't a string is a 500", "R6", route_name_ok=lambda self, agent: isinstance(agent, list) or Honest.route_name_ok(self, agent))
+liar("the route's answer isn't its record", "R6", route_answer=lambda self, record: {**record, "time": utc_now()})
+liar("the route route isn't guarded", "W1", also="W2 W3 W5", guard=lambda self, request: None if request.rest.endswith("/route")
+     else Honest.guard(self, request))
+
+
+def moving_route(self, note, line, agent, agents):
+    for name in note["delivered"]:
+        place = pathlib.Path(agents[name]["inbox"]) if name in agents else None
+        if place and place.exists():
+            place.write_bytes(b"".join(raw for raw in place.read_bytes().splitlines(keepends=True) if note["id"].encode() not in raw))
+    return Honest.route_deliver(self, note, line, agent, agents)
+
+
+liar("a route drops the old inbox line", "S5", route_deliver=moving_route)
+liar("a route writes no inbox line", "S5", route_deliver=lambda self, note, line, agent, agents: [])
+liar("the inbox line keeps the old for", "S5", route_line=lambda self, note, agent: self.inbox_line(note))
+liar("reopened after a route goes to the old agent", "S5", current_delivered=lambda self, note: note["delivered"])
+liar("for read back ignores the route", "S5", current_for=lambda self, note, history: note["for"])
+liar("a route isn't untrusted", "S5", shape_route=lambda self, record: {k: v for k, v in record.items() if k != "untrusted"})
+liar("a route doesn't reopen", "S2", current_status=lambda self, history: next(
+    (record["status"] for record in reversed(history) if record["record"] == "status"), "open"))
+liar("routes are left out of history", "V2", shown_note=lambda self, note, history: {
+    **Honest.shown_note(self, note, history), "history": [self.shown_status(r) for r in history if r["record"] == "status"]})
+liar("no for read back", "V2", shown_note=lambda self, note, history: {
+    k: v for k, v in Honest.shown_note(self, note, history).items() if k != "for"})
+# S6: after a route only the routed agent or the reviewer writes a status (0.4.0-draft.4)
+def refused_but_written(self, record, target):
+    self.append(self.data / "feedback.jsonl", record)
+    Honest.refuse_status(self, record, target)
+
+
+liar("takes a status from an agent it wasn't routed to", "S6", status_refused=lambda self, record, target: False)
+liar("refuses the reviewer", "S6", status_refused=lambda self, record, target: record.get("agent") != target)
+liar("answers 409 but writes the status", "S6", refuse_status=refused_but_written)
+liar("keeps the first route's target", "S6", status_target=lambda self, note: next(
+     (route["for"]["agent"] for route in self.routes_of(note["id"])), None))
+liar("for is null when none", "V2", shown_note=lambda self, note, history: {
+    **Honest.shown_note(self, note, history), "for": Honest.current_for(self, note, history) or None})
 
 
 # --- blind spots
@@ -1532,6 +1718,8 @@ blind("an error message quotes the reviewer", "C5", field_selector=quoting_selec
 
 # --- running
 
+T4_WINDOW_S = 4  # T4's minute, shortened so that the dropped check can wait one out
+
 def changing_screen(check):
     """A provider whose picture differs each time, so a pinned capture can be told from the current one."""
     drawn = iter(range(12, 10 ** 9))
@@ -1542,7 +1730,7 @@ def configure(config, check):
     if config == "pixmap":
         return {"provider": changing_screen(check)}
     if config == OWNED:
-        return {"owner": "keeper", "evaluate": lambda request: ({"selftest": "on"}, [])}
+        return {"owner": "keeper", "evaluate": lambda request: ({"selftest": "on"}, []), "identity": IDENTITY}
     return {}
 
 
@@ -1554,15 +1742,19 @@ def gate_once(index, config):
     sys.path.insert(0, str(HERE))
     import check
     check.WAIT_S = 0.5  # these servers write a span before they answer
-    app_class = type("Liar", (Honest,), (LIARS + BLIND)[index].overrides) if index is not None else Honest
+    check.T4_WINDOW_S = T4_WINDOW_S
+    entry = (LIARS + BLIND)[index] if index is not None else None
+    app_class = type("Liar", (Honest,), {"refusal_window_ns": T4_WINDOW_S * 10 ** 9, **(entry.overrides if entry else {})})
+    slow = entry is None or entry.rule == "T4"  # the dropped check waits out a window: only where it can tell
     started = time.time()
     with tempfile.TemporaryDirectory(prefix="rn-selftest-") as folder:
         with serving(app_class(folder, **configure(config, check))) as url, serving(app_class(folder, on=False)) as off_url:
+            gate = check.Gate(url, folder, BASE, off_url, slow=slow)
             try:
-                failures = check.Gate(url, folder, BASE, off_url).run_all()
+                failures = gate.run_all()
             except check.CannotCheck as problem:
                 failures = [f"cannot-check {problem}"]
-    return failures, time.time() - started
+    return failures, time.time() - started, [line for line in gate.notes if line.startswith("C3 retried")]
 
 
 def gate_elsewhere():
@@ -1634,9 +1826,12 @@ def calibrate():
         liars = [(entry, pool.submit(gate_once, index, entry.config)) for index, entry in enumerate(LIARS)]
         unseen = [(entry, pool.submit(gate_once, len(LIARS) + index, entry.config)) for index, entry in enumerate(BLIND)]
         elsewhere = pool.submit(gate_elsewhere)
+        retried = []
         for config, future in honest:
             problems += [f"honest ({config}) failed: {line}" for line in future.result()[0]]
+            retried += [f"honest ({config}): {line}" for line in future.result()[2]]
         for entry, future in liars:
+            retried += [f"{entry.rule} liar {entry.name!r}: {line}" for line in future.result()[2]]
             wrong = judge(entry, future.result()[0])
             if wrong:
                 problems.append(wrong)
@@ -1647,6 +1842,8 @@ def calibrate():
             problems.append("G3 the gate checked a data dir that the server doesn't write to")
     for line in problems:
         print(line)
+    for line in retried:
+        print(f"note: {line}")  # Gate flake, .meta/handoff.org: each retry, its reason and both results
     lied = {entry.rule for entry in LIARS}
     print(f"honest: {len(CONFIGS)} configurations ({'; '.join(CONFIGS)})")
     print(f"liars: {len(LIARS)}, over {len(lied)} rules")

@@ -23,8 +23,17 @@
 
   const setting = (name) => {
     const value = window.reviewNotes?.[name];
-    try { return typeof value === "function" ? value() : value; } catch { return undefined; }
+    try { if (value !== undefined) return typeof value === "function" ? value() : value; } catch { return undefined; }
+    return name === "flags" ? metaFlags() : undefined;
   };
+
+  /** O11: the page's flags from <meta name="review-notes-flags">, when its script sets none. */
+  function metaFlags() {
+    try {
+      const parsed = JSON.parse(document.querySelector('meta[name="review-notes-flags"]')?.content || "null");
+      return parsed && typeof parsed === "object" ? parsed : undefined;
+    } catch { return undefined; }
+  }
 
   // --- O3: every request says who made it, on which trace
 
@@ -89,6 +98,7 @@
     /* from the top, so that a list that loads below the buttons never moves them */
     .panel { right: 12px; top: 12px; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 12px; border-radius: 6px; box-shadow: 0 4px 18px rgb(0 0 0 / .3); }
     .panel.wide { width: min(820px, calc(100vw - 24px)); }
+    .badge { position: fixed; z-index: 2147483647; left: 12px; bottom: 12px; padding: 3px 8px; border-radius: 4px; background: rgb(255 255 255 / .92); border: 1px solid #767676; color: #1b1b1b; font: 12px/1.4 ui-monospace, monospace; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hint { left: 50%; top: 12px; transform: translateX(-50%); padding: 6px 12px; border-radius: 4px; max-width: calc(100vw - 24px); }
     .shield { position: fixed; inset: 0; z-index: 2147483645; cursor: crosshair; }
     .mark { position: fixed; z-index: 2147483646; pointer-events: none; outline: 2px solid #b3005e; background: rgb(179 0 94 / .1); }
@@ -140,6 +150,16 @@
 
   // --- the overlay
 
+  /** O9: which checkout this page is served from, as the claim says (R1 identity), with the page's flags and build. */
+  function whereAmI() {
+    const identity = claim.identity;
+    if (!identity) return null;
+    const flags = setting("flags")?.overridden || [];
+    const parts = [identity.worktree, identity.branch, identity.agent, flags.length ? `ff ${flags.join(",")}` : "", setting("build")]
+      .filter((part) => typeof part === "string" && part);
+    return make("div", { class: "badge", role: "status", title: `${identity.org}/${identity.repo}` }, parts.join(" · "));
+  }
+
   async function install() {
     if (setting("runner")?.driver === "bombadil") return; // O4
     const answer = await send("").catch(() => null);
@@ -154,7 +174,8 @@
     const control = make("button", { class: "control", type: "button", "aria-keyshortcuts": openKey, onclick: () => start() }, "Review note");
     const reader = make("button", { class: "read", type: "button", onclick: () => read() }, "Notes here");
     const bar = make("div", { class: "bar" }, reader, control);
-    root.append(bar);
+    const badge = whereAmI();
+    root.append(...[badge, bar].filter(Boolean));
     document.body.append(host);
 
     let stop = null; // ends the current step
@@ -163,14 +184,14 @@
 
     function show(end, ...elements) {
       stop?.();
-      root.replaceChildren(...elements);
+      root.replaceChildren(...[badge, ...elements].filter(Boolean));
       stop = end || (() => {});
     }
 
     function close() {
       stop?.();
       stop = null;
-      root.replaceChildren(bar);
+      root.replaceChildren(...[badge, bar].filter(Boolean));
       (returnTo?.isConnected ? returnTo : control).focus?.({ preventScroll: true });
       returnTo = null;
     }
@@ -459,15 +480,40 @@
 
     // --- the note
 
-    /** Agents and features the server knows, with nobody chosen: then the server decides, by its own rules. */
+    /** Who A3 would pick for a note with no "for" from this page: rule 3 on the page's overridden flags, else the owner. */
+    function routedTo() {
+      const overridden = setting("flags")?.overridden || [];
+      const matched = claim.agents.filter((entry) => entry.features.some((feature) => overridden.includes(feature)));
+      if (matched.length === 1) return matched[0].agent;
+      if (claim.owner && claim.agents.some((entry) => entry.agent === claim.owner)) return claim.owner;
+      return null;
+    }
+
+    /**
+     * O10: one plain choice, the rest folded away. On a worktree's page (the claim names its agent),
+     * that agent, selected and labelled with its branch; else "whoever it concerns" (no "for": A3
+     * decides). Then the operator, for a note that isn't about the work under way; then the others.
+     */
     function whoFor() {
+      const identity = claim.identity || {};
+      const option = (value, label, selected = false) => make("option", { value: value ? JSON.stringify(value) : "", ...(selected ? { selected: "" } : {}) }, label);
+      const working = identity.agent;
+      const operator = identity.operator && identity.operator !== working ? identity.operator : null;
+      const routed = routedTo();
+      const first = working
+        ? option({ agent: working }, identity.branch ? `${working} (${identity.branch})` : working, true)
+        : option(null, routed ? `Whoever it concerns: ${routed}` : "Whoever it concerns: nobody yet (unrouted)");
+      const shown = new Set([working, operator].filter(Boolean));
+      const others = claim.agents.map((entry) => entry.agent).filter((agent) => !shown.has(agent));
       const features = [...new Set(claim.agents.flatMap((entry) => entry.features))].sort();
       const group = (label, kind, names) => names.length
-        ? [make("optgroup", { label }, ...names.map((item) => make("option", { value: JSON.stringify({ [kind]: item }) }, item)))] : [];
+        ? [make("optgroup", { label }, ...names.map((item) => option({ [kind]: item }, item)))] : [];
       return make("select", {},
-        make("option", { value: "" }, claim.owner ? `Whoever it concerns, or ${claim.owner}` : "Whoever it concerns"),
-        ...group("Agent", "agent", claim.agents.map((entry) => entry.agent)),
-        ...group("Feature", "feature", features));
+        first,
+        ...(operator ? [option({ agent: operator }, `Operator: ${operator}, not about this work`)] : []),
+        ...(working ? [option(null, routed ? `Whoever it concerns: ${routed}` : "Whoever it concerns")] : []),
+        ...group("Other agents", "agent", others),
+        ...group("Features", "feature", features));
     }
 
     async function write(about, name, { trace, image, problem } = {}) {

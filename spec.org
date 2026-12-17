@@ -1,5 +1,5 @@
 #+TITLE: Review notes: a wire spec
-#+PROPERTY: version 0.3.0
+#+PROPERTY: version 0.4.0
 #+DATE: 2026-12-16
 
 A reviewer looks at a running app in development, writes a note on what they
@@ -74,12 +74,17 @@ Errors are JSON, ={"error": {"message": "..."}}=. Every response has
 - *R1* =GET <base>= is 200 with the claim:
   ={"spec": "0.3.0", "prefix": "app", "targets": ["dom"], "caps": {...},
   "agents": [{"agent", "features"}], "owner"?, "where": {"params": {name:
-  pattern}, "hash"?: pattern}}=. =spec= is the version without a draft
+  pattern}, "hash"?: pattern}, "identity"?: {"org", "repo", "worktree",
+  "branch"?, "agent"?, "operator"?}}=. =spec= is the version without a draft
   suffix. =where= is the app's list (N11), with ="params": {}= when it allows
   none. =targets= includes =pixmap= only when the app has a provider (R3).
   =caps= is the table in C1. =agents= are the current registrations (A2), so
   the page can offer them. =owner= is the server's owner (A9), and absent when
-  it has none. With =path= in its query, the same route reads notes back (V1).
+  it has none. =identity= is the checkout the server serves (I1), its branch,
+  its owner's agent name, and =operator=, the main data dir's owner (A9, P10)
+  when the server is in a linked worktree and that dir has one; absent when
+  the app doesn't know it. With =path=
+  in its query, the same route reads notes back (V1).
 - *R2* =POST <base>= takes a note (N1). 201 ={"id", "trace_id", "delivered":
   [agent, ...]}=. =delivered= is empty when the note is unrouted (A5), so the
   page can say nobody received it.
@@ -89,9 +94,13 @@ Errors are JSON, ={"error": {"message": "..."}}=. Every response has
   that trace's). 404 when there is none, which is always the case for an app
   with no pixmap provider. 400 for a bad =trace= or parameter.
 - *R4* =POST <base>/<id>= takes a status (S1). 200 with the status record;
-  404 for an id that isn't known or isn't valid.
+  404 for an id that isn't known or isn't valid; 409 when S6 refuses it.
 - *R5* Any other method on these routes is a 405, and any other path under the
   base is a 404.
+- *R6* =POST <base>/<id>/route= takes ={"agent"}= and re-addresses the note
+  (S5). 200 with the route record; 404 for an id that isn't known or isn't
+  valid; 400 for an agent that doesn't match the pattern or isn't registered.
+  W applies as for any route.
 
 * The note (N)
 - *N1* Request body. Required: =text=, =kind= (=bug= or =feature=), =target=
@@ -151,9 +160,12 @@ Errors are JSON, ={"error": {"message": "..."}}=. Every response has
   =<id>-annotated.png=. Only a server-made id is ever part of a file name.
   For =pixmap=, the base is the image the reviewer drew on. The page sends
   its capture request and its note on one trace, and the server keeps
-  (*pins*) the last 32 captures it served, by that trace, in memory. A note
+  (*pins*) the last 32 captures it served, by that trace, in the data dir
+  (=<data dir>/pins/=), so that every process serving the data dir sees them:
+  a server with several workers may take the capture in one and the note in
+  another. A note
   uses a pin only when its =about_trace= and =pixmap= match the capture's.
-  With no pin, for example after a restart, it uses what the provider returns
+  With no pin, for example when the pin was dropped, it uses what the provider returns
   now. =capture= on the record says which:
   - =trace= or =latest=: pinned, and R3's =X-Capture-Source=;
   - =trace=: not pinned, but the provider returned the screen for =about_trace=;
@@ -218,6 +230,8 @@ the server, so two agents on one server shared an inbox.
   on each request, so registering needs no restart and no running server. A
   file that isn't valid, or whose =agent= isn't its file name, is skipped
   and reported (P2), never a 500. Removing the file ends the registration.
+  In a linked worktree (I1) the registrations are its own data dir's and the
+  main data dir's; its own win on a name, and each keeps its own inbox (A4).
 - *A3* Routing, by the first rule that matches:
   1. =for.agent=: that agent, if it is registered. If it isn't, the note is
      unrouted; it never falls through to somebody else.
@@ -274,6 +288,86 @@ the server, so two agents on one server shared an inbox.
   - A port registry's label SHOULD be the owner's name. Routing never reads it,
     so a stale one can't misdirect a note.
 
+* Where its files are, by default (I)
+An app with several checkouts (a main checkout and =git worktree=s, one per
+task) needs one data dir per checkout (A9) and an agent name per checkout,
+with nothing to set up. Both are derived from git; the defaults are for
+standard worktrees. Each value comes from the first of these that gives one:
+- the app's own configuration;
+- the environment: =REVIEW_NOTES_AGENT= for the agent, =REVIEW_NOTES_DATA_DIR=
+  for the data dir;
+- the derivation from git below.
+The owner (A9) comes from the app's configuration only: it is a fact about the
+server, not about the checkout. The git config section =review-notes= (=git
+config review-notes.*=, with =--worktree= too) is reserved for these values:
+0.4 reads none of it, and a later version may. Per-worktree git config has
+traps a later version must handle: =git config --worktree= fails once a
+linked worktree exists unless =extensions.worktreeConfig= is on, writes the
+shared config while there is only one worktree, and the main checkout's
+=config.worktree= isn't seen from linked worktrees.
+- *I1* The checkout's identity is =<org>/<repo>/<worktree>=:
+  - =org= and =repo= from the =origin= remote's URL (the last two path parts,
+    =.git= dropped); else from a path =.../ghq/<host>/<org>/<repo>=; else
+    =_local= and the checkout's directory name.
+  - =worktree= is =root= for the main checkout (whose =--git-common-dir= is
+    its own =.git=), and otherwise the linked worktree's directory name. Not
+    the branch: a branch is renamed and switched, a detached HEAD has none,
+    and two worktrees can't hold one branch anyway. Not the full path: the
+    directory name is what a person reads, and agent notes kept beside the
+    repo (=agent-notes/<org>/<repo>/<worktree>+<sha>=) use the same key.
+  - Each part is made safe: characters outside =[A-Za-z0-9._-]= become =-=,
+    leading and trailing dots and dashes are dropped, at most 64 characters,
+    and an empty part, =.= or =..= becomes =_=. No remote URL or directory
+    name can climb out of the tree.
+  - Outside git it is =_local/<directory name>/root=.
+- *I2* The default data dir is
+  =${XDG_STATE_HOME:-~/.local/state}/review-notes/<org>/<repo>/<worktree>/=,
+  created mode 700. The *main data dir* is the one whose =worktree= is =root=.
+- *I3* The default agent name in a checkout: on a branch =agent/<task>=,
+  =<task>=; in the main checkout, the server's owner (A9) if the app names one,
+  else =root=; in any other linked worktree, its =worktree= part (I1), not
+  its branch: tools name a worktree's branch in their own ways
+  (=worktree-<name>=, =codex/<name>=, a detached HEAD), and the directory name
+  is what stays put when the branch changes. It is
+  then made an agent name: lower case, characters outside =[a-z0-9-]= become
+  =-=, repeated and edge dashes dropped, at most 48; an empty one is =agent=.
+- *I4* The key is the directory name, and that has two costs. Two linked
+  worktrees with one directory name share a key, and so a data dir. And
+  =git worktree move= changes the key, so the moved worktree starts on a new,
+  empty data dir and the old one is orphaned. Git's own id for a linked
+  worktree (=<id>= in =$GIT_COMMON_DIR/worktrees/<id>=, the last part of
+  =git rev-parse --git-dir=) has neither cost: git keeps it unique in the
+  repository and keeps it across a move. =whoami= (P7) warns, without failing,
+  when =git worktree list= shows another worktree with the same directory
+  name, and when the checkout's git id isn't its directory name (it was moved,
+  or its name was taken when it was added). 0.4 keeps the directory name: it
+  is what a person reads, and agent notes kept beside the repo use the same
+  key. Changing to the git id changes every data dir's path, so it waits for
+  a version that says how to move existing ones.
+- *I6* An implementation gives the app the identity it derived, through its
+  own API (a function or an object, as its language does): =org=, =repo=,
+  =worktree=, branch, agent, data dir and main data dir, as =whoami= (P7)
+  prints them. So an app keys its own per-checkout state (a database, a log)
+  on the same key, rather than deriving it again. The gate can't see an API;
+  each implementation tests it.
+- *I7* When an implementation puts the identity on telemetry (T), it uses
+  these names. The claim (R1) keeps its short keys. The mapping is
+  informative and follows OpenTelemetry semantic conventions 1.46.0, where
+  the =vcs.*= attributes are a release candidate and the =gen_ai.*= ones were
+  deprecated in the core conventions (1.42.0) and moved to a separate GenAI
+  conventions repository with no release yet. So =<p>.agent= is always
+  written, and =gen_ai.agent.name= only beside it.
+  | identity   | attribute                                        | status               |
+  |------------+--------------------------------------------------+----------------------|
+  | =org=      | =vcs.owner.name=                                 | release candidate    |
+  | =repo=     | =vcs.repository.name=                            | release candidate    |
+  | branch     | =vcs.ref.head.name=, =vcs.ref.head.type= =branch= | release candidate; none when detached |
+  | =worktree= | =<p>.worktree=                                   | ours: OpenTelemetry has none |
+  | agent      | =<p>.agent=, and MAY add =gen_ai.agent.name=     | ours; the other is moved, in development |
+- *I5* The identity says nothing about ports. A port registry MAY use
+  =<org>/<repo>/<worktree>= as a label; a port derived from it by hashing
+  would collide, so the port still comes from the registry or the app.
+
 * Statuses (S)
 - *S1* Request: ={"status", "sha"?, "reply"?}=.
   | status       | meaning                                       | who usually sends it |
@@ -288,7 +382,8 @@ the server, so two agents on one server shared an inbox.
 - *S2* The record is one line of =feedback.jsonl=: ={"record": "status", "id",
   "time", "trace_id", "status", "untrusted": true, "driver", "sha"?, "reply"?,
   "run"?, "agent"?}=. A note's current status is its last status record's,
-  or =open= if it has none. Records are never edited.
+  or =open= if it has none or a route record (S5) follows it. Records are
+  never edited.
 - *S3* A note is *waiting on the agent* when it is =open=, =ack= or
   =reopened=, *waiting on the reviewer* when it is =needs-info=, and *closed*
   when it is =fixed= or =wontfix=. Any status may follow any other.
@@ -296,6 +391,25 @@ the server, so two agents on one server shared an inbox.
   note's =delivered=, or to =_unrouted= if that is empty. Otherwise an agent
   following its inbox would never learn that its fix was rejected. The other
   statuses go to =feedback.jsonl= only. A6 applies to the write.
+- *S6* After a route, until the note is routed again, a status whose runner
+  names an agent (=gen_ai.agent.name=, T) other than the route's =for.agent= is
+  refused: R4 answers 409 and writes nothing, and =status= (P1) exits 1, saying
+  who the note is for and that =route= is how to send it elsewhere. A status
+  with no agent named is the reviewer's, and is always taken. Refused rather
+  than reported: the mistake it stops (an operator routes a note, then acks
+  it, and the new agent's =wait= never wakes) is made at the moment of
+  writing, and a later report would find it only after the agent had missed
+  the note. The agent name is a label and proves nothing (V2); this guards
+  against slips, not against a liar.
+- *S5* A *route* re-addresses a note: ={"record": "route", "id", "time",
+  "trace_id", "for": {"agent"}, "delivered": [agent]?, "untrusted": true,
+  "driver", "run"?, "agent"?}=. It is a record of its own, not a status: a
+  status says where the note stands, a route says who it is for. Under A6's
+  lock the note's record, with the new =for= and without =delivered=, is
+  written to the new agent's inbox, then the route to =feedback.jsonl=. The
+  note keeps its id and history; the old inbox line stays. From then on the
+  note's =for= and =delivered= are the route's, and it is =open= (S2), so the
+  new agent's =wait= (P5) wakes. The operator (P10) is who usually sends one.
 
 * Reading notes back (V)
 So that a reviewer sees, on the page they reviewed, what became of their notes.
@@ -306,9 +420,10 @@ So that a reviewer sees, on the page they reviewed, what became of their notes.
   ="notes": []=. A =path= that is empty, repeated, over its limit or not as N2
   says is a 400. With no =path= at all the answer is the claim (R1), and any
   other parameter is ignored.
-- *V2* Each note has =id=, =time=, =kind=, =text=, =status= and =history=, its
-  status records in order: =status=, =time=, and =sha=, =reply= and =agent= when
-  present. =status= is the current one (S2). Nothing else is returned: no
+- *V2* Each note has =id=, =time=, =kind=, =text=, =status=, =for= (its
+  current target, ={}= when none) and =history=, its status and route records
+  in order: =status= or =route= (the agent), =time=, and =sha=, =reply= and
+  =agent= when present. =status= is the current one (S2). Nothing else is returned: no
   snapshot, image, stroke, selector, file path, driver, run or inbox. =agent= is
   a label and proves nothing.
 - *V3* Notes filed by =playwright=, =bombadil= or =automation= are left out, and
@@ -402,6 +517,15 @@ writer from the app, so an app with its own traces keeps one file.
   =content-type=, =too-large=, =json=, =invalid= or =not-found=, never the
   input. A request refused by W1 or W2 chose neither its trace nor its
   runner: it gets a new trace id and driver =unknown=.
+- *T4* Refusals by W1 and W2 are what any web page the reviewer visits can
+  cause, by sending requests to the loopback port in a loop; one span each
+  would grow =traces.jsonl= without bound. So for each of their problem words,
+  a server writes at most 60 such spans in any minute (a fixed window that
+  starts at the first one). It counts the rest, and with the first such span
+  it writes after the window ends, it adds =<p>.feedback.dropped=, the number
+  it didn't write, an integer above 0; when it dropped none, no span has it. A restart may lose the count. Every other refusal comes
+  from a page the server already let in (W1, W2), so it still leaves a span
+  each, as T3 says.
 
 * What an agent runs (P)
 An implementation ships a command, =review-notes= or the app's equivalent. It
@@ -411,7 +535,12 @@ works on the files, so it works when the server is down.
   notes with their current status, where =--open= means waiting on the agent.
   =status ID STATUS [--sha S] [--reply R]= records one, as S1-S4 and T2 say
   (the S4 inbox write included), under A7's lock, with the runner and =TRACEPARENT= from the environment and no =http.*=
-  attributes. Every command takes =--data-dir=.
+  attributes; with no agent in the runner, =status= names I3's agent, so S6
+  knows who is writing. Every command takes =--data-dir=, by default I2's, and
+  =--agent= where it names one, by default I3's. In a linked worktree,
+  =register= also writes the same registration, with the inbox in its own data
+  dir, to the main data dir, so a note filed on the main checkout's server with
+  the agent's flag overridden reaches it (A3 rule 3); =unregister= removes both.
 - *P2* =report= counts notes by current status, per agent and per feature,
   names the server's owner (A9), and exits 1 on a problem: an unrouted note that is waiting on the agent, a
   registration that was skipped, a note whose =about_trace= no span has, a
@@ -431,6 +560,25 @@ works on the files, so it works when the server is down.
   and 3 mean only those two things. It writes nothing. The agent answers each note it takes, with =ack= at least, so
   its next =wait= blocks until a note or a reopening arrives; run in the
   background, its exit is the wake-up. =--all= is as for =list= (P3).
+  In a linked worktree, =list=, =wait= and =status= read its own data dir and
+  the main data dir, and =status= writes to the one that holds the note.
+- *P7* =whoami [--json]= prints the derived =org=, =repo=, =worktree=, branch,
+  agent name and data dir (I1-I4), and the main data dir, and changes nothing.
+- *P8* =report --all= reads every data dir under =<org>/<repo>/= (I2) and
+  reports each, then the totals: the coordinator's view of every worktree.
+- *P10* The main checkout's owner is the *operator*. It doesn't change code
+  for a note about a feature under way. It triages: it answers the note, or
+  routes it (S5, =route ID AGENT=) to the agent building that part, starting a
+  worktree and an agent for it first when there is none (which registers as
+  P9 says). =route ID AGENT= is a P command, under A7's lock. The route is
+  the operator's answer: a status it wrote after the route would make the note
+  =ack= again, and the new agent's =wait= (P5) would not wake.
+- *P9* An implementation's documentation gives a block for an app's agent
+  guide (=AGENTS.md= or its equivalent): run =whoami=; =register= for the
+  feature you are given; keep =wait= running; =ack= every note at once, and
+  =fixed --sha --reply= when done; don't hand back while a note waits (P4);
+  never read another worktree's data dir. Installing the package includes
+  adding that block.
 - *P6* Notes are kept until someone archives them, and a server never does.
   =archive --closed-before TIME= (RFC 3339) moves each note that is closed
   (S3) and whose last status record is older than TIME, with its status
@@ -460,6 +608,27 @@ serve. An app MAY build its own from these rules instead.
   features as the target, preselects nothing that the server wouldn't choose
   itself, says who the server's owner is, and shows =delivered=, or that nobody
   received the note.
+- *O11* A page tells the overlay its flags with one element in its =<head>=:
+  =<meta name="review-notes-flags" content="...">=, whose content is JSON,
+  ={"flags": {key: variant}, "overridden": [key]}=, as N4 defines them. A
+  =meta= element is data, not script, so it needs no inline script under a
+  strict =script-src=, and it can be checked over HTTP. The overlay sends
+  them as the note's =flags= and =flags_overridden=. =window.reviewNotes.flags=,
+  with the same value, still wins when the page's own script sets it. How an
+  app lets a reviewer change its flags (a query parameter, a settings page) is
+  the app's choice; the spec says only how the page reports them.
+- *O9* When the claim has =identity=, it shows it in a corner the whole time it
+  is installed: the worktree, branch and agent, the page's overridden flags
+  and its build, as text. So the reviewer knows which checkout they are on.
+- *O10* The target is one plain choice, with the rest folded away. When the
+  claim's =identity= names an =agent=, that agent is the first choice and is
+  selected, labelled with its branch, and it sends ={"agent"}=: a note on a
+  worktree's page is for the agent working there. Otherwise the first choice is
+  "whoever it concerns", which sends no =for= and names who A3 would pick from
+  what the page knows (the one agent registered for an overridden flag, else
+  the owner if registered, else nobody, A5). Next comes the operator
+  (=identity.operator=, P10), for a note that isn't about the work under way.
+  Every other registered agent (A2) and feature follows, in a group of its own.
 - *O3* The note's driver is the page's own runner. With none set, it is
   =human= only after a trusted event with =navigator.webdriver= false, and
   otherwise =unknown=. With no run set, it is =review-<date>=. Every request
@@ -496,11 +665,11 @@ serve. An app MAY build its own from these rules instead.
 * Conformance
 #+begin_src bash
 python3 gates/check.py --self-test
-python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/feedback]
+python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/feedback] [--slow]
 #+end_src
 - *G1* The gate uses only the Python standard library. It checks E, W, R, N,
   A, S, V, C and T from outside, over HTTP and by reading the data dir. It can't
-  see P or O; each implementation tests those itself.
+  see I, P or O; each implementation tests those itself.
 - *G2* =--self-test= serves an honest implementation, which must pass, and one
   liar per planted fault, each of which must fail *on the rule it breaks*. A
   liar that fails for another reason is itself a failure.
@@ -523,12 +692,66 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 - Whether a registration should expire. An agent that stops without
   unregistering still receives notes that nobody reads. For now =report=
   lists each agent's oldest note that is waiting on it.
-- One report over several data dirs.
 - V2 returns neither =ran= nor =where=, so a page can't show a note's build or
   rebuild the place it was written.
 - =traces.jsonl= has no archive.
 
 * Changes
+- *0.4.0* (2026-12-16): sealed, with 0.4.0-draft.6's rules (owner's decision).
+  =oracle/manifest.json= keeps =draft= as the last draft's name.
+- *0.4.0-draft.6* (2026-12-16): from an independent review (drydock exp
+  020). Any web page can loop requests at the loopback port; W1 and W2
+  refuse them, but T3 wrote a span for each, without bound. T4 caps those
+  spans at 60 a minute per problem word and counts the rest. In 0.4 rather
+  than later: a sealed T3 would have required the unbounded writes. The gate
+  sends 150 POSTs with a foreign =Origin= inside one window and checks that the
+  window holds at most 60 =origin= spans, then that a foreign =Host= still
+  leaves a =host= span (the cap is per word) and that 70 notes of malformed
+  JSON leave 70 =json= spans. =--slow= also waits for the window to end and
+  checks =dropped= on the next =origin= span; without it the gate prints
+  =T4 dropped not checked=.
+- *0.4.0-draft.5* (2026-12-16): owner's decision (drydock o50), from a survey
+  of OpenTelemetry and per-worktree git config. Section I states the order:
+  app config, then =REVIEW_NOTES_*=, then git; the owner only from app
+  config; the =review-notes= git config section reserved, unread. I3: a
+  linked worktree not on =agent/<task>= gets its =worktree= part as the
+  agent, not its branch. I4: a move orphans the data dir; =whoami= warns when
+  the git worktree id isn't the directory name. I7: the identity's names on
+  telemetry, mapped to OpenTelemetry where it has them. The claim's keys are
+  unchanged.
+- *0.4.0-draft.4* (2026-12-16): owner's decision (drydock o46). After a
+  route only the routed agent, or the reviewer, writes a status (S6; R4 409).
+  The app gets the derived identity through the implementation's API (I6).
+  Image pins live in the data dir, so several workers share them (N9). A page
+  reports its flags in a =review-notes-flags= meta element (O11). The gate
+  checks S6 (=check_route_status=: a status from another agent after a route
+  is a 409 and writes nothing, the routed agent and the reviewer are taken,
+  and a second route moves the rule). It can't see I6, or N9's pins shared
+  across processes.
+- *0.4.0-draft.3* (2026-12-16): owner's review note. R1's =identity= may
+  name the =operator=; O10 selects the worktree's agent by default, labelled
+  with its branch, offers the operator next, and folds the rest away.
+- *0.4.0-draft.2* (2026-12-16): owner's design (drydock o45). The claim may
+  carry the checkout's =identity= (R1), which the overlay shows in a corner
+  (O9). The target's default names who A3 would pick (O10). A note can be
+  re-addressed: a new record kind, =route= (S5), by =POST <base>/<id>/route=
+  (R6) or =route ID AGENT= (P10), and V2 returns =for= and routes in
+  =history=. In a worktree a server also reads the main data dir's
+  registrations (A2). The operator triages rather than codes (P10). The gate
+  checks R6 and S5: it routes a note it filed, and ack'ed, to a second
+  registered agent, then sees V1 return that note with the new =for=, a
+  =route= entry last in =history= and status =open=, the new agent's inbox
+  gain the note, the old inbox keep its line, and a =reopened= after it reach
+  the new agent; and an unknown id is a 404, an agent unregistered or not a
+  name a 400. It checks V2's =for= and, when the claim has one, =identity='s
+  shape (R1).
+- *0.4.0-draft.1* (2026-12-16): owner's design (drydock o44). Where the files
+  are by default, from git (I): a data dir per checkout under XDG state keyed
+  =<org>/<repo>/<worktree>=, and an agent name per checkout from its branch.
+  A worktree's agent registers in the main data dir too (P1), reads both
+  (P5), and =whoami= (P7) and =report --all= (P8) are new; the latter answers
+  the Open item on one report over several data dirs. P9 asks for an agent
+  guide block. Nothing on the wire changes.
 - *0.3.0* (2026-12-16): sealed, with 0.3.0-draft.1's rules (owner's decision).
   The gate checks N10 and N11. Two readings are now written down: N10's limit
   of 8 parts counts a =server= part, and N11 ignores other keys inside =where=.

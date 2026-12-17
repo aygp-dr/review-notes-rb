@@ -6,7 +6,8 @@
 #
 # 1. its file list is the gemspec's, and nothing from test/, pkg/, .git or a local path;
 # 2. the leak scan finds nothing in the unpacked files;
-# 3. the sealed copies match oracle/SEAL and oracle/HOST-SEAL, in this checkout and in the gem;
+# 3. the sealed copies match oracle/SEAL and oracle/HOST-SEAL, in this checkout and in the gem
+#    (a draft has no oracle/SEAL: that is printed as "oracle/SEAL: absent (draft)", not passed silently);
 # 4. `gem install --local` into a temporary directory works (Rack from the installed gems), and `require "review_notes"` loads;
 # 5. loading the gemspec defines nothing, and requiring the gem without enabling it defines
 #    ReviewNotes and its dependency's namespace only: no globals, no methods on core classes,
@@ -46,6 +47,13 @@ Dir.mktmpdir("review-notes-package-") do |scratch|
 
   # 3. the sealed copies
   %w[oracle/SEAL oracle/HOST-SEAL].each do |seal|
+    # A draft spec has no oracle/SEAL (spec.org, Status and sealing): say so, never pass it silently.
+    unless File.file?(File.join(ROOT, seal))
+      fail_with.("#{seal}: absent, but the gem ships one") if listed.include?(seal)
+      puts "#{seal}: absent (draft)"
+      next
+    end
+
     File.readlines(File.join(ROOT, seal), chomp: true).each do |line|
       digest, path = line.split(/\s+/, 2)
       [["checkout", ROOT], ["gem", unpacked]].each do |where, dir|

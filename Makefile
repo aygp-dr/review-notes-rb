@@ -18,8 +18,8 @@ leak-scan: ## Fail on home paths, private addresses or queue ids in the tree or 
 	@script/leak-scan
 self-test: ## The gate's own calibration (G2)
 	python3 gates/check.py --self-test
-gate: ## The gate against the bundled server, in each configuration
-	bundle exec ruby script/gate.rb
+gate: ## The gate against the bundled server, in each configuration; GATE_FLAGS=--slow checks T4's dropped
+	bundle exec ruby script/gate.rb $(GATE_FLAGS)
 check: test leak-scan self-test gate ## Everything above
 
 # The gem is dated by the last commit (SOURCE_DATE_EPOCH), so a build of one commit is the same bytes.

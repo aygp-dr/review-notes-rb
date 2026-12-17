@@ -8,12 +8,11 @@ module ReviewNotes
   class Middleware
     OVERLAY = File.expand_path("../../overlay/review-notes.js", __dir__)
 
-    attr_reader :config, :store, :pins
+    attr_reader :config, :store, :registry, :identity, :pins, :refusal_cap
 
     def initialize(app, **options)
       @app = app
       @config = Config.new(**options)
-      @pins = Pins.new
       start if @config.enabled
     end
 
@@ -36,8 +35,15 @@ module ReviewNotes
 
     private
 
+    # The claim's identity (R1) and the main data dir (A2) are worked out once,
+    # when the server starts; identity's operator is read per claim.
     def start
       @store = Store.create(@config.data_dir)
+      @pins = Pins.new(@store) # N9: in the data dir, shared by every process serving it
+      main = @config.main_data_dir
+      @registry = Registry.new(@store, main && Store.new(main))
+      @identity = @config.claim_identity
+      @refusal_cap = RefusalCap.new # T4: this process's windows
       claim_owner
     end
 
@@ -71,6 +77,7 @@ module ReviewNotes
       @middleware = middleware
       @config = middleware.config
       @store = middleware.store
+      @registry = middleware.registry
       @method = env["REQUEST_METHOD"]
       @route = env["PATH_INFO"].delete_prefix(@config.base)
       @query = query_pairs(env["QUERY_STRING"].to_s)
@@ -103,6 +110,7 @@ module ReviewNotes
       when "" then :root
       when "/capture" then :capture
       when %r{\A/[^/]+\z} then :id
+      when %r{\A/[^/]+/route\z} then :route
       else :unknown
       end
     end
@@ -113,13 +121,15 @@ module ReviewNotes
       in [:root, _] then @query.any? { |key, _| key == "path" } ? SPAN_NAMES["read"] : SPAN_NAMES["claim"]
       in [:capture, _] then SPAN_NAMES["capture"]
       in [:id, _] then SPAN_NAMES["status"]
+      in [:route, _] then Routes::SPAN_NAME
       else SPAN_NAMES["claim"]
       end
     end
 
     # T2: the route template, so an id is never in it.
     def template
-      { capture: "#{@config.base}/capture", id: "#{@config.base}/{id}" }.fetch(route_kind, @config.base)
+      { capture: "#{@config.base}/capture", id: "#{@config.base}/{id}",
+        route: "#{@config.base}/{id}/route" }.fetch(route_kind, @config.base)
     end
 
     def dispatch
@@ -128,6 +138,7 @@ module ReviewNotes
       in [:root, "POST"] then file_note
       in [:capture, "GET"] then capture
       in [:id, "POST"] then set_status
+      in [:route, "POST"] then route_note
       in [:unknown, _] then raise Refusal.new(404, "not-found", "no such route")
       else raise Refusal.new(405, "method", "method not allowed")
       end
@@ -169,10 +180,17 @@ module ReviewNotes
     def claim
       claim = { "spec" => SPEC_VERSION, "prefix" => prefix, "targets" => @config.pixmap ? TARGETS : ["dom"],
                 "caps" => CAPS,
-                "agents" => @store.registrations.first.map { |each| { "agent" => each.agent, "features" => each.features } } }
+                "agents" => @registry.registrations.first.map { |each| { "agent" => each.agent, "features" => each.features } } }
       claim["owner"] = @config.owner if @config.owner
       claim["where"] = @config.where_claim
+      claim["identity"] = claim_identity if @middleware.identity
       [200, claim]
+    end
+
+    # R1: the identity worked out at start, with the operator read now.
+    def claim_identity
+      operator = @config.operator
+      operator ? @middleware.identity.merge("operator" => operator) : @middleware.identity
     end
 
     # V1, after V6's guard. The span holds no query, path or text (V7).
@@ -190,9 +208,9 @@ module ReviewNotes
       base_image, capture = note["target"] == "pixmap" ? pixmap_base(note) : [note["base_image"], nil]
       record = note_record(note_id, note, capture, save_images(note_id, base_image, note["image"]))
       delivered, failed = @store.locked do
-        registrations = @store.registrations.first
+        registrations = @registry.registrations.first
         record["for"], agents = Delivery.route(note["for"], note.fetch("flags_overridden", []), registrations, @config.owner)
-        outcome = Delivery.deliver(@store, agents, registrations, record.except("delivered"))
+        outcome = Delivery.deliver(@registry, agents, registrations, record.except("delivered"))
         record["delivered"] = outcome.first
         @store.append(@store.feedback_path, record)
         outcome
@@ -281,7 +299,20 @@ module ReviewNotes
       request = Statuses.parse(read_json(CAPS.fetch("status_bytes")))
       @span.attributes["#{prefix}.feedback.id"] = note_id
       @span.attributes["#{prefix}.feedback.status"] = request["status"]
-      [200, Statuses.append(@store, note_id, request, trace_id: @span.trace_id, runner: @runner)]
+      [200, Statuses.append(@registry, note_id, request, trace_id: @span.trace_id, runner: @runner)]
+    end
+
+    # R6, S5: W has been applied as for any route (respond).
+    def route_note
+      note_id = @route.delete_prefix("/").delete_suffix("/route")
+      raise Refusal.new(404, "not-found", "no note with that id") unless ID.match?(note_id)
+
+      @span.attributes["#{prefix}.feedback.id"] = note_id
+      agent = Routes.parse(read_json(CAPS.fetch("status_bytes")))
+      @span.attributes["#{prefix}.feedback.route"] = agent
+      record, failed = Routes.append(@registry, note_id, agent, trace_id: @span.trace_id, runner: @runner)
+      @span.attributes["#{prefix}.feedback.delivery"] = failed ? "failed" : "delivered"
+      [200, record]
     end
 
     # --- the body and the answer
@@ -318,7 +349,10 @@ module ReviewNotes
       attributes["#{prefix}.driver"] = @runner.fetch("driver", "unknown")
       attributes["#{prefix}.run"] = @runner["run"] if @runner["run"]
       attributes["gen_ai.agent.name"] = @runner["agent"] if @runner["agent"]
-      @middleware.write_span(@span.to_h(status >= 400 ? "ERROR" : "OK"))
+      attributes.merge!(Trace.identity_attributes(@middleware.identity, prefix)) # I7: the checkout served
+      dropped = @middleware.refusal_cap.admit(attributes["#{prefix}.feedback.problem"]) # T4
+      attributes["#{prefix}.feedback.dropped"] = dropped if dropped&.positive?
+      @middleware.write_span(@span.to_h(status >= 400 ? "ERROR" : "OK")) if dropped
 
       headers = { "content-type" => "application/json", "cache-control" => "no-store",
                   "traceresponse" => "00-#{@span.trace_id}-#{@span.span_id}-01" }.merge(headers)

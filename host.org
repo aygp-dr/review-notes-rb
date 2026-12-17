@@ -1,6 +1,6 @@
 #+TITLE: Review notes: the host-app profile
-#+PROPERTY: version 0.1.0
-#+PROPERTY: spec 0.3.0
+#+PROPERTY: version 0.2.0
+#+PROPERTY: spec 0.4.0
 #+DATE: 2026-12-16
 
 =spec.org= says what a review-notes server does. This profile says what an
@@ -26,7 +26,7 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
 
 * In development (D)
 - *D1* =GET <base>= is a 200 with a JSON claim (R1) whose =spec= is this
-  profile's =spec=. A 204 means the server is installed but off (E2).
+  profile's =spec=, less any draft suffix (as R1 says a claim states it). A 204 means the server is installed but off (E2).
 - *D2* =GET <script>= is a 200 with a JavaScript media type
   (=text/javascript= or =application/javascript=), and its body is
   =overlay/review-notes.js= byte for byte. An app that builds its own overlay
@@ -45,6 +45,10 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
   =wontfix= for it is a 200. So no form-token check stands in front of the
   routes (W6). The gate's traffic is named as G4 says, with a run starting
   =rn-host-=, and it closes the note it files.
+- *D7* The claim carries =identity= (spec R1) for the checkout the server
+  serves, so the overlay shows which checkout this is (O9): =org=, =repo= and
+  =worktree= non-empty strings, =branch= and =agent= strings when present. A
+  claim without it fails D7.
 
 * In production (X)
 - *X1* Every method of =GET POST PUT PATCH DELETE OPTIONS= on =<base>=,
@@ -55,10 +59,33 @@ framework: =gates/host.py= checks an app's URL over HTTP and nothing else.
 - *X3* =GET <page>= is a 200 =text/html= page, and no =<script>= element's
   =src= path ends with the script's file name.
 
+* In development, installed and off (F)
+=--mode dev-off=: the app in development with the server installed and turned
+off (=enabled: false= or the app's equivalent), on its real stack. This is the
+state a freshly installed app is in before anyone turns notes on, and the one
+where a server that answers off with a shared or frozen response breaks.
+- *F1* Every method of =GET POST PUT PATCH DELETE OPTIONS= on =<base>=,
+  =<base>/capture=, =<base>/fb-0000000000000000=, =<base>/fb-0000000000000000/route=
+  and =<base>/rn-host= is a 204 with no body (E2), every time: each is asked
+  twice, so a response the server reuses and the stack then changes (a frozen
+  or shared object) shows as a 500 or a body the second time.
+- *F2* =GET <page>= is a 200 =text/html= page with no =<script>= element whose
+  =src= path ends with the script's file name: the page asks for no overlay
+  the server won't serve.
+- *F3* A tag without routes fails: if the page names the script, =GET <script>=
+  must not be a 404 (installed but unmounted is the bug F3 catches).
+
+* In development, the page's flags (D8)
+- *D8* When a page carries =<meta name="review-notes-flags">= (spec O11), its
+  content is JSON ={"flags": {...}, "overridden": [...]}= as N4 says: keys and
+  variants match =[A-Za-z0-9._-]{1,64}=, and every overridden key is in
+  =flags=. A page without it passes; the flags are the app's choice.
+
 * The gate (H)
 #+begin_src bash
 python3 gates/host.py --self-test
 python3 gates/host.py --mode dev  --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback] [--own-overlay]
+python3 gates/host.py --mode dev-off --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
 python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--script /review-notes.js] [--base /api/feedback]
 #+end_src
 - *H1* It uses only the Python standard library, and talks only to a
@@ -79,6 +106,17 @@ python3 gates/host.py --mode prod --url http://127.0.0.1:PORT/ [--page /] [--scr
   path: X3 matches the file name only.
 
 * Changes
+- 0.2.0: sealed (tag =host-0.2.0=), with 0.2.0-draft.2's rules, for spec 0.4.0.
+  Passing subject: review-notes-petstore, dev, dev-off and prod.
+- 0.2.0-draft.2: for spec 0.4.0-draft.4 (drydock o46). Mode =dev-off= (F1-F3):
+  installed and off, each route asked twice. D8: the page's flags meta
+  element, when present, is well formed. =gates/host.py= checks F1-F3
+  (=--mode dev-off=) and D8 (in dev).
+- 0.2.0-draft.1: for spec 0.4.0-draft.2. D1 compares the claim with the
+  spec's version less its draft suffix, as R1 states a claim's =spec=. D7, the claim's =identity=. The
+  overlay shows it (O9) and names its default target (O10), so the overlay no
+  longer matches =host-0.1.0='s seal, and =oracle/HOST-SEAL= is gone until 0.2.0.
+  =gates/host.py= checks D7 in dev.
 - 0.1.0: sealed (tag =host-0.1.0=), with 0.1.0-draft.1's rules. First
   passing subject: review-notes-petstore, dev and prod.
 - 0.1.0-draft.1: first draft. D1-D6, X1-X3, H1-H4, for spec 0.3.0.

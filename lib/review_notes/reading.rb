@@ -16,9 +16,18 @@ module ReviewNotes
     # V2: nothing else is returned.
     def self.shown(view)
       view.record.slice("id", "time", "kind", "text").merge(
-        "status" => view.status,
-        "history" => view.statuses.map { |status| status.slice(*HISTORY_KEYS) }
+        "status" => view.status, "for" => view.target, "history" => history(view)
       )
+    end
+
+    # V2: status records as status, time, sha, reply and agent; route records
+    # (S5) as route (the agent it was routed to), time and agent.
+    def self.history(view)
+      view.events.map do |event|
+        next event.slice(*HISTORY_KEYS) unless event["record"] == "route"
+
+        { "route" => event.dig("for", "agent"), "time" => event["time"] }.merge(event.slice("agent"))
+      end
     end
   end
 end
