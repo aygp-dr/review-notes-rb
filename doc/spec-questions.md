@@ -1,6 +1,6 @@
 # Where spec.org leaves a choice, and what this implementation chose
 
-spec.org is 0.4.0-draft.5 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
+spec.org is 0.4.0-draft.6 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
 tag) and copied in unchanged. Each entry names the rule, the question, and the
 choice made here.
 
@@ -389,3 +389,29 @@ choice made here.
   `gen_ai.agent.name` is already the runner's (Terms, T2, and S6 reads it),
   so writing the checkout's agent there would make the two
   indistinguishable. I7 makes it a MAY; the gem doesn't.
+
+## The refusal cap (T4, 0.4.0-draft.6)
+
+- **Per process, not shared.** T4 says "a server"; here each process that
+  serves the data dir keeps its own windows, in memory, under a mutex for its
+  threads. Several processes on one data dir write at most 60 such spans a
+  minute per word each, so growth is still bounded (by 60 × processes × 2
+  words a minute). A shared cap would need a counter file under the lock on
+  every refusal, which is the cost a flood is meant not to cause. A restart
+  starts fresh windows and loses the count, as T4 allows.
+- **Which refusals.** Only the words `host` (W1) and `origin` (W2): the
+  only two refusals raised before the request's own context is adopted.
+  Every other refusal, `internal` included, keeps one span each (T3).
+- **The window** is measured on the monotonic clock, so a change of wall
+  time neither ends a window early nor stretches it. It starts at the first
+  span of a word and lasts 60 s; the next window starts at the first refusal
+  of that word at or after its end, and that span is always written.
+- **`dropped` when the next span is much later.** The count is carried until
+  the next span of that word is written, however long after; that span gets
+  it, and the count goes to 0. A count is never put on a span of the other
+  word, and never on a span inside the window that dropped it.
+- **A span writer from the app (T)** gets the same capped stream: the cap
+  decides whether a span is written, before the writer is called.
+- **Test seam.** `RefusalCap.new(window_s:, clock:)` takes the window length
+  and the clock for tests; the middleware always builds it with the defaults
+  (60 spans, 60 s), and no configuration option changes them.

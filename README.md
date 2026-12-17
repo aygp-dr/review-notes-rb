@@ -2,13 +2,13 @@
 
 # review-notes (Ruby)
 
-Reference implementation of the review-notes spec 0.4.0-draft.5 (spec.org, copied in), for review; not maintained.
+Reference implementation of the review-notes spec 0.4.0-draft.6 (spec.org, copied in), for review; not maintained.
 
 ## What it is
 
 A reviewer looks at a running app in development and writes a note on what
 they see; the agent building that feature receives it in an inbox, answers it,
-and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.5) is
+and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.6) is
 the language-neutral contract. This gem implements it as Rack middleware, with
 no Rails dependency, for development only:
 
@@ -27,7 +27,7 @@ It is off unless the app's own configuration says `enabled: true`, exactly
 nothing in a request can turn it on.
 
 spec.org, `oracle/`, `gates/` and `overlay/` are copies of the spec's
-0.4.0-draft.5 files and are never edited here. A draft has no `oracle/SEAL`;
+0.4.0-draft.6 files and are never edited here. A draft has no `oracle/SEAL`;
 the last seal, 0.3.0's, is in its tag. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
@@ -445,6 +445,20 @@ already the runner's, the agent that drove the request (from `baggage`), so
 the two never mix. The claim keeps its short keys. With `identity: false`, or
 outside git, a span has none of these.
 
+### Refused requests: at most 60 spans a minute (T4)
+
+A refusal by W1 (a foreign `Host`, 421, problem `host`) or W2 (a foreign
+`Origin` or `Sec-Fetch-Site`, 403, problem `origin`) is something any web page
+the reviewer visits can cause in a loop, so those spans are capped: per
+problem word, at most 60 in a fixed 60-second window that starts at the first
+one. Every such request is still refused; the spans over the cap are only
+counted, and the first span written after the window ends carries
+`<p>.feedback.dropped`, the number left out (absent when none was). The cap
+is per process: several processes on one data dir each keep their own windows,
+so `traces.jsonl` grows by at most 60 such spans a minute per word per
+process, and a restart forgets the count. Every other refusal (`content-type`,
+`json`, `too-large`, `not-found` and the rest) still writes one span each.
+
 ### A server in a linked worktree
 
 With the default data dir in a linked worktree, the server goes by its own
@@ -568,6 +582,9 @@ gmake check   # tests, leak scan, the gate's self-test, then the gate
   ...` in two configurations: plain (no owner, no pixmap provider, nothing
   kept from `where`) and full (an owner, a pixmap provider, a build sha and a
   `where` list), so that A9, R3, N9 and N11 are checked rather than skipped.
+  `gmake gate GATE_FLAGS=--slow` also waits out T4's window in each
+  configuration to check the `dropped` count (about a minute each); without
+  it the gate prints `T4 dropped not checked`.
 
 The overlay in a browser (O) is out of scope here: the gem serves the copied
 file unchanged and doesn't test it.
