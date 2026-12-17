@@ -1,5 +1,5 @@
 #+TITLE: Review notes: the host-app profile
-#+PROPERTY: version 0.2.1-draft.1
+#+PROPERTY: version 0.2.1
 #+PROPERTY: spec 0.4.0
 #+DATE: 2026-12-16
 
@@ -118,6 +118,8 @@ node gates/overlay_check.mjs [--overlay overlay/review-notes.js] [--chrome chrom
   path: X3 matches the file name only.
 
 * Changes
+- 0.2.1: sealed (tag =host-0.2.1=), with 0.2.1-draft.1's rules, for spec 0.4.0.
+  =oracle/HOST-SEAL= adds =gates/overlay_check.mjs=.
 - 0.2.1-draft.1: for spec 0.4.0 (drydock o55). D9: the overlay labels a
   route in a note's history (=routed to <agent>=); 0.2.0's showed it as a
   line with only its age. The overlay changes, so =oracle/HOST-SEAL= is gone
