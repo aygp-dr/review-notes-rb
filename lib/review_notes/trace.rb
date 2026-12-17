@@ -79,4 +79,46 @@ module ReviewNotes
                  "attributes" => @attributes)
     end
   end
+
+  # T4: W1's and W2's refusals are what any page the reviewer visits can cause,
+  # in a loop. Per problem word, at most CAP of their spans are written in a
+  # fixed window of WINDOW_S seconds that starts at the first one; the rest are
+  # counted, and the first span written after the window ends carries the
+  # count. Per process (doc/spec-questions.md): nothing is shared through the
+  # data dir, and a restart loses the count, as T4 allows.
+  class RefusalCap
+    WORDS = %w[host origin].freeze # T3's words for W1 and W2
+    CAP = 60
+    WINDOW_S = 60
+
+    # window_s and clock are for tests; a server uses the defaults.
+    def initialize(window_s: WINDOW_S, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+      @window_s = window_s
+      @clock = clock
+      @windows = {} # word => {start:, written:, dropped:}
+      @mutex = Mutex.new
+    end
+
+    # For a span with this problem word (nil for none): nil when the span is
+    # not to be written, else the number dropped before it (0 for none).
+    def admit(word)
+      return 0 unless WORDS.include?(word)
+
+      @mutex.synchronize do
+        now = @clock.call
+        window = @windows[word]
+        if window.nil? || now >= window[:start] + @window_s
+          @windows[word] = { start: now, written: 1, dropped: 0 }
+          next window ? window[:dropped] : 0
+        end
+        if window[:written] >= CAP
+          window[:dropped] += 1
+          next nil
+        end
+
+        window[:written] += 1
+        0
+      end
+    end
+  end
 end

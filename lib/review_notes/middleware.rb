@@ -8,7 +8,7 @@ module ReviewNotes
   class Middleware
     OVERLAY = File.expand_path("../../overlay/review-notes.js", __dir__)
 
-    attr_reader :config, :store, :registry, :identity, :pins
+    attr_reader :config, :store, :registry, :identity, :pins, :refusal_cap
 
     def initialize(app, **options)
       @app = app
@@ -43,6 +43,7 @@ module ReviewNotes
       main = @config.main_data_dir
       @registry = Registry.new(@store, main && Store.new(main))
       @identity = @config.claim_identity
+      @refusal_cap = RefusalCap.new # T4: this process's windows
       claim_owner
     end
 
@@ -349,7 +350,9 @@ module ReviewNotes
       attributes["#{prefix}.run"] = @runner["run"] if @runner["run"]
       attributes["gen_ai.agent.name"] = @runner["agent"] if @runner["agent"]
       attributes.merge!(Trace.identity_attributes(@middleware.identity, prefix)) # I7: the checkout served
-      @middleware.write_span(@span.to_h(status >= 400 ? "ERROR" : "OK"))
+      dropped = @middleware.refusal_cap.admit(attributes["#{prefix}.feedback.problem"]) # T4
+      attributes["#{prefix}.feedback.dropped"] = dropped if dropped&.positive?
+      @middleware.write_span(@span.to_h(status >= 400 ? "ERROR" : "OK")) if dropped
 
       headers = { "content-type" => "application/json", "cache-control" => "no-store",
                   "traceresponse" => "00-#{@span.trace_id}-#{@span.span_id}-01" }.merge(headers)
