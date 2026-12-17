@@ -1,6 +1,6 @@
 # Where spec.org leaves a choice, and what this implementation chose
 
-spec.org is 0.4.0-draft.4 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
+spec.org is 0.4.0-draft.5 (a draft: no `oracle/SEAL`; 0.3.0's seal is in its
 tag) and copied in unchanged. Each entry names the rule, the question, and the
 choice made here.
 
@@ -86,6 +86,7 @@ choice made here.
   is `data_dir:`, then `REVIEW_NOTES_DATA_DIR`, then I2. An app kept on 0.3's
   dir passes it as `data_dir:`. The CLI's `--app NAME` still reads and writes
   0.3's path: a person names that directory, and it starts no server.
+  (Since 0.4.0-draft.5 it comes before `REVIEW_NOTES_DATA_DIR`; below.)
 - **Which checkout the middleware is in.** The app's working directory when
   the middleware is built (`Dir.pwd`, the app root under Rails and rackup);
   `checkout:` names another. The data dir is worked out when first needed, so
@@ -116,7 +117,8 @@ choice made here.
   name, and must already be an agent name (exit 2 otherwise).
 - **I4** compares keys, not directory names: two worktrees whose names are
   made safe to the same key warn, and so does a linked worktree named `root`,
-  whose key is the main checkout's.
+  whose key is the main checkout's. (0.4.0-draft.5 adds a second warning;
+  below.)
 - **Mode 700 (I2)** applies to each directory the gem creates for a data dir,
   parents under `review-notes/` included, whether the dir is I2's or given.
 
@@ -149,7 +151,8 @@ choice made here.
 - **`whoami` (P7)** prints `org`, `repo`, `worktree`, `branch` (`-` when
   detached), `agent`, `data_dir` and `main_data_dir`, one to a line, and
   `warning` only when there is one; `--json` prints all eight keys, `null`
-  for none. `agent` and `data_dir` are what the other commands would use,
+  for none. Since 0.4.0-draft.5 every I4 warning is also written to standard
+  error (below). `agent` and `data_dir` are what the other commands would use,
   overrides included; `main_data_dir` is always I2's. It creates nothing.
 - **`archive`** works on the one data dir it is given or derives, never on
   the main data dir from a worktree.
@@ -336,3 +339,53 @@ choice made here.
   that renders it with `tag.meta` and `json_escape`.
 - **Overrides** (`?ff=` or otherwise) are the app's; the gem reads no query
   parameter for flags.
+
+## Order, I3, I4 and I7 (0.4.0-draft.5)
+
+- **The order (I's preamble)** was already the gem's for the middleware:
+  `data_dir:`, then `REVIEW_NOTES_DATA_DIR`, then I2; `owner:` only from the
+  app, never from `REVIEW_NOTES_AGENT`. One change, in the CLI: `--app NAME`
+  (0.3's directory, named by the person running it) now comes before
+  `REVIEW_NOTES_DATA_DIR`, as the app's configuration comes before the
+  environment; it came after. The order is `--data-dir`, `--app`,
+  `REVIEW_NOTES_DATA_DIR`, I2. An agent named on the command line comes
+  before `REVIEW_NOTES_AGENT`, as before. The CLI's owner for I3 is still
+  the main data dir's `owner.json`, which only the server writes, from its
+  configuration.
+- **`git config review-notes.*` is unread.** The gem's only git config read
+  is `remote.origin.url` (I1). `test_review_notes_git_config_is_unread` sets
+  `review-notes.agent`, `.owner` and `.dataDir`, shared and `--worktree`,
+  and checks the identity, `whoami --json` and the middleware's config are
+  the same as without them.
+- **I3 in a linked worktree** returns the key (I1's `worktree` part, made
+  an agent name), whatever the branch, unless the branch is `agent/<task>`.
+  The main checkout is unchanged: its branch never named it.
+- **I4's second warning: git's id.** The id is the last part of
+  `git rev-parse --git-dir`, only in a linked worktree. Git makes the id
+  from the directory name with what a ref name can't hold replaced (a space
+  or `~` becomes `-`, `..` becomes `.`, a leading `.` becomes `-`, a `.lock`
+  ending is dropped; checked against git 2.56), so a literal comparison
+  would warn about `Spike 3` (id `Spike-3`) that was never moved. The gem
+  warns when the id is neither the name made that way nor the key. A name
+  git makes differently in some case not listed is a false warning, never a
+  missed move: a moved worktree's id is its old name.
+- **Where `whoami` warns.** Each I4 warning is one `warning: ...` line on
+  standard error, with or without `--json`, and the exit stays 0. Standard
+  output is as in draft.4: the `warning` key (JSON) and line (text) still
+  carry only the duplicate-key warning, so a reader of the JSON sees the
+  same eight keys and values. The git-id warning is on standard error only.
+- **I7: the identity goes on spans.** I7 applies "when an implementation
+  puts the identity on telemetry"; the gem now does, so a span written
+  through an app's own `span_writer:` (one file for many checkouts) says
+  which checkout wrote it. A server's span gets the claim's identity (R1:
+  derived at start, a given Hash, or none with `identity: false` or outside
+  git), its agent being `owner:`; a command's span (`status`, `route`) gets
+  `whoami`'s, its agent when it is a valid name. Names: `vcs.owner.name`,
+  `vcs.repository.name`, `vcs.ref.head.name` and `vcs.ref.head.type`
+  (`branch`, both absent when detached), `<p>.worktree`, `<p>.agent`.
+  On every span, refused ones included (T3): they describe the server, not
+  the input.
+- **No `gen_ai.agent.name` for the identity.** On these spans
+  `gen_ai.agent.name` is already the runner's (Terms, T2, and S6 reads it),
+  so writing the checkout's agent there would make the two
+  indistinguishable. I7 makes it a MAY; the gem doesn't.

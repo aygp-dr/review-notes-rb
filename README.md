@@ -2,13 +2,13 @@
 
 # review-notes (Ruby)
 
-Reference implementation of the review-notes spec 0.4.0-draft.4 (spec.org, copied in), for review; not maintained.
+Reference implementation of the review-notes spec 0.4.0-draft.5 (spec.org, copied in), for review; not maintained.
 
 ## What it is
 
 A reviewer looks at a running app in development and writes a note on what
 they see; the agent building that feature receives it in an inbox, answers it,
-and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.4) is
+and the reviewer reads the answer on the same page. spec.org (0.4.0-draft.5) is
 the language-neutral contract. This gem implements it as Rack middleware, with
 no Rails dependency, for development only:
 
@@ -27,7 +27,7 @@ It is off unless the app's own configuration says `enabled: true`, exactly
 nothing in a request can turn it on.
 
 spec.org, `oracle/`, `gates/` and `overlay/` are copies of the spec's
-0.4.0-draft.4 files and are never edited here. A draft has no `oracle/SEAL`;
+0.4.0-draft.5 files and are never edited here. A draft has no `oracle/SEAL`;
 the last seal, 0.3.0's, is in its tag. The spec's home and this
 implementation live under different accounts, so looking for sibling
 repositories won't find one from the other.
@@ -215,8 +215,9 @@ development only. In a Rails app, four steps:
    building that part of it. Run these with `bundle exec` from your checkout.
 
    1. `review-notes whoami` prints who you are here: your agent name (in a
-      worktree on `agent/<task>`, it is `<task>`), your data dir and the main
-      one. You need nothing else to find your notes.
+      worktree on `agent/<task>`, it is `<task>`; in any other worktree, its
+      directory name), your data dir and the main one. You need nothing else
+      to find your notes.
    2. In a worktree, register for the feature flag you were given, once, before
       you start: `review-notes register --feature <flag>`. It registers you in
       your data dir and the main checkout's, so notes reach you from either
@@ -342,13 +343,42 @@ ${XDG_STATE_HOME:-~/.local/state}/review-notes/<org>/<repo>/<worktree>/
 `<org>/<repo>` is the last two parts of the `origin` remote's URL (else a
 `.../ghq/<host>/<org>/<repo>` path, else `_local/<dir>`); `<worktree>` is
 `root` for the main checkout and the directory name of a linked worktree. Each
-part is made safe for a path. The directory is created mode 700. The agent
-name defaults the same way: on a branch `agent/<task>` it is `<task>`; in the
-main checkout the server's owner, else `root`; otherwise the branch, or the
-worktree's name when detached. `REVIEW_NOTES_DATA_DIR` and
-`REVIEW_NOTES_AGENT` replace either, and `review-notes whoami` prints what a
-checkout gets. Two linked worktrees with the same directory name share a data
-dir, and `whoami` warns about it.
+part is made safe for a path. The directory is created mode 700.
+
+The agent name defaults the same way (I3): on a branch `agent/<task>` it is
+`<task>`; in the main checkout the server's owner, else `root`; in any other
+linked worktree, the worktree's directory name, not its branch, whether the
+branch is `worktree-<name>` (Claude Code), `codex/<name>` (Codex), something
+else, or a detached HEAD. A worktree at `.../foo` on `worktree-foo` is agent
+`foo`. Before spec 0.4.0-draft.5 such a worktree took its branch as the
+agent name.
+
+Each value comes from the first of these that gives one (spec I):
+
+1. the app's own configuration: `data_dir:` and `owner:` here, `--data-dir`,
+   `--app` and a named agent for a command;
+2. the environment: `REVIEW_NOTES_DATA_DIR`, `REVIEW_NOTES_AGENT`;
+3. git, as above.
+
+The owner (A9) comes from the app's configuration only; `REVIEW_NOTES_AGENT`
+never makes a server's owner. `review-notes whoami` prints what a checkout
+gets.
+
+**`git config review-notes.*` is reserved.** The spec keeps the
+`review-notes` section of git config (with `--worktree` too) for these values
+in a later version; this one reads none of it, so setting
+`review-notes.agent` changes nothing.
+
+**Two caveats of keying on the directory name** (I4). Two linked worktrees
+with the same directory name share a data dir. And `git worktree move`
+changes the key, so the moved worktree starts on a new, empty data dir and
+leaves the old one behind: move the old directory under
+`<state>/review-notes/<org>/<repo>/` by hand if you want its notes. `whoami`
+warns about both on standard error and still exits 0: about the first when
+another worktree has the same name, and about the second when git's own id
+for the worktree (the last part of `git rev-parse --git-dir`) isn't its
+directory name, which also happens when the name was taken when it was
+added (`b/feat` after `a/feat` gets the id `feat1`).
 
 ### The same identity, for the app: `ReviewNotes.identity`
 
@@ -394,6 +424,26 @@ selected by default, labelled with its branch, so a note goes to the agent
 working there; without one the default is "whoever it concerns" (no `for`).
 The `operator` comes next, for a note that isn't about the work under way,
 and every other registered agent and feature is folded into a group below.
+
+### The identity on spans (I7)
+
+Each span the server writes carries the same identity as the claim, and each
+span a command (`status`, `route`) writes carries `whoami`'s, named as
+OpenTelemetry names them where it has a name (semantic conventions 1.46.0),
+with `<p>` the `prefix:`:
+
+| identity | span attribute | |
+|---|---|---|
+| `org` | `vcs.owner.name` | |
+| `repo` | `vcs.repository.name` | |
+| branch | `vcs.ref.head.name`, `vcs.ref.head.type` = `branch` | none when detached |
+| `worktree` | `<p>.worktree` | OpenTelemetry has none |
+| agent | `<p>.agent` | the `owner:` on a server's span, absent without one |
+
+`gen_ai.agent.name` isn't added for the identity: on these spans it is
+already the runner's, the agent that drove the request (from `baggage`), so
+the two never mix. The claim keeps its short keys. With `identity: false`, or
+outside git, a span has none of these.
 
 ### A server in a linked worktree
 
@@ -466,8 +516,8 @@ and which of those the reviewer overrode.
 
 ## The agent's commands
 
-Every command takes `--data-dir DIR` (or `--app NAME` for 0.3's directory,
-or `REVIEW_NOTES_DATA_DIR`); without one, the checkout's own (above). An
+Every command takes `--data-dir DIR` (or `--app NAME` for 0.3's directory);
+without one, `REVIEW_NOTES_DATA_DIR`, else the checkout's own (above). An
 agent name left out is `whoami`'s.
 
 ```sh
