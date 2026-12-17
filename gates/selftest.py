@@ -38,7 +38,7 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f]")
 BUILD = {"sha": "5e1f7e57"}
 RULES = ("E1 E2 W1 W2 W3 W4 W5 W6 R1 R2 R3 R4 R5 R6 N1 N2 N3 N4 N5 N6 N7 N8 N9 N10 N11 A1 A2 A3 A4 A5 A6 A7 A8 A9 "
-         "S1 S2 S3 S4 S5 S6 V1 V2 V3 V4 V5 V6 V7 C1 C2 C3 C4 C5 T1 T2 T3").split()
+         "S1 S2 S3 S4 S5 S6 V1 V2 V3 V4 V5 V6 V7 C1 C2 C3 C4 C5 T1 T2 T3 T4").split()
 
 
 def matches(name, value):
@@ -84,6 +84,7 @@ class Honest:
         self.data, self.on, self.provider = pathlib.Path(data), on, provider
         self.owner, self.evaluate, self.identity = owner, evaluate, identity
         self.lock, self.pins = threading.Lock(), collections.OrderedDict()
+        self.windows = {}  # T4: word -> [start ns, spans written, refusals not written]
         if on and owner:
             self.take_ownership()
 
@@ -264,7 +265,38 @@ class Honest:
     def shape_span(self, span, request):
         return span
 
+    refusal_window_ns = 60 * 10 ** 9  # T4; the self-test shortens it
+
+    def refusal_cap(self):
+        return 60
+
+    def window_key(self, problem):
+        """T4: the refusals of W1 and W2 are capped, each word on its own; None is not capped."""
+        return problem if problem in ("host", "origin") else None
+
+    def dropped_attribute(self, dropped):
+        return {f"{self.prefix}.feedback.dropped": dropped} if dropped else {}
+
+    def refusal_room(self, problem, started):
+        """T4: None when this span is one too many, else the attributes it adds."""
+        key = self.window_key(problem)
+        if key is None:
+            return {}
+        with self.lock:
+            window = self.windows.get(key)
+            if window is None or started >= window[0] + self.refusal_window_ns:
+                self.windows[key] = [started, 1, 0]
+                return self.dropped_attribute(window[2] if window else 0)
+            if window[1] < self.refusal_cap():
+                window[1] += 1
+                return {}
+            window[2] += 1
+            return None
+
     def write_span(self, request, started, status, problem):
+        room = self.refusal_room(problem, started) if problem else {}
+        if room is None:
+            return
         name, route = self.span_route(request)
         attributes = {f"{self.prefix}.feedback.{key}": value for key, value in request.attributes.items() if value is not None}
         attributes.update({"http.request.method": request.method, "http.response.status_code": status, "url.path": route,
@@ -275,6 +307,7 @@ class Honest:
             attributes["gen_ai.agent.name"] = request.runner["agent"]
         if problem:
             attributes[f"{self.prefix}.feedback.problem"] = problem
+            attributes.update(room)
         span = {"trace_id": request.trace, "span_id": request.span_id, "name": name, "kind": "server",
                 "start_time_unix_nano": started, "end_time_unix_nano": max(started, time.time_ns()),
                 "status": self.span_status(problem), "resource": {"service.name": "review-notes-selftest"},
@@ -1512,7 +1545,7 @@ def twice(self, span, request):
     return span
 
 
-liar("two spans for one note", "T2", shape_span=twice)
+liar("two spans for one note", "T2", also="T4", shape_span=twice)  # every refusal twice: 120 in a window
 liar("times in seconds", "T", shape_span=lambda self, span, request: {
     **span, "start_time_unix_nano": time.time(), "end_time_unix_nano": time.time()})
 liar("a null parent", "T", shape_span=lambda self, span, request: {**span, "parent_id": None})
@@ -1521,6 +1554,12 @@ liar("a refusal is OK", "T3", span_status=lambda self, problem: {"code": "OK"})
 liar("the problem is a sentence", "T3", shape_span=span_attributes(lambda attributes, request: "app.feedback.problem" in attributes
      and attributes.update({"app.feedback.problem": "refused: " + attributes["app.feedback.problem"]})))
 liar("a refused page picks its trace", "T3", forget_context=accept)
+liar("a span for every refusal", "T4", refusal_cap=lambda self: 10 ** 9)
+liar("caps every refusal", "T4", also="T3", window_key=lambda self, problem: problem)
+liar("one cap for all words", "T4", window_key=lambda self, problem: "W" if problem in ("host", "origin") else None)
+liar("never says how many it dropped", "T4", dropped_attribute=lambda self, dropped: {})
+liar("dropped counts the written ones too", "T4", dropped_attribute=lambda self, dropped: Honest.dropped_attribute(
+    self, dropped + self.refusal_cap() if dropped else 0))
 
 
 # A9
@@ -1679,6 +1718,8 @@ blind("an error message quotes the reviewer", "C5", field_selector=quoting_selec
 
 # --- running
 
+T4_WINDOW_S = 4  # T4's minute, shortened so that the dropped check can wait one out
+
 def changing_screen(check):
     """A provider whose picture differs each time, so a pinned capture can be told from the current one."""
     drawn = iter(range(12, 10 ** 9))
@@ -1701,11 +1742,14 @@ def gate_once(index, config):
     sys.path.insert(0, str(HERE))
     import check
     check.WAIT_S = 0.5  # these servers write a span before they answer
-    app_class = type("Liar", (Honest,), (LIARS + BLIND)[index].overrides) if index is not None else Honest
+    check.T4_WINDOW_S = T4_WINDOW_S
+    entry = (LIARS + BLIND)[index] if index is not None else None
+    app_class = type("Liar", (Honest,), {"refusal_window_ns": T4_WINDOW_S * 10 ** 9, **(entry.overrides if entry else {})})
+    slow = entry is None or entry.rule == "T4"  # the dropped check waits out a window: only where it can tell
     started = time.time()
     with tempfile.TemporaryDirectory(prefix="rn-selftest-") as folder:
         with serving(app_class(folder, **configure(config, check))) as url, serving(app_class(folder, on=False)) as off_url:
-            gate = check.Gate(url, folder, BASE, off_url)
+            gate = check.Gate(url, folder, BASE, off_url, slow=slow)
             try:
                 failures = gate.run_all()
             except check.CannotCheck as problem:

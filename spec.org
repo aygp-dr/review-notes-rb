@@ -1,5 +1,5 @@
 #+TITLE: Review notes: a wire spec
-#+PROPERTY: version 0.4.0-draft.5
+#+PROPERTY: version 0.4.0-draft.6
 #+DATE: 2026-12-16
 
 A reviewer looks at a running app in development, writes a note on what they
@@ -517,6 +517,15 @@ writer from the app, so an app with its own traces keeps one file.
   =content-type=, =too-large=, =json=, =invalid= or =not-found=, never the
   input. A request refused by W1 or W2 chose neither its trace nor its
   runner: it gets a new trace id and driver =unknown=.
+- *T4* Refusals by W1 and W2 are what any web page the reviewer visits can
+  cause, by sending requests to the loopback port in a loop; one span each
+  would grow =traces.jsonl= without bound. So for each of their problem words,
+  a server writes at most 60 such spans in any minute (a fixed window that
+  starts at the first one). It counts the rest, and with the first such span
+  it writes after the window ends, it adds =<p>.feedback.dropped=, the number
+  it didn't write, an integer above 0; when it dropped none, no span has it. A restart may lose the count. Every other refusal comes
+  from a page the server already let in (W1, W2), so it still leaves a span
+  each, as T3 says.
 
 * What an agent runs (P)
 An implementation ships a command, =review-notes= or the app's equivalent. It
@@ -656,7 +665,7 @@ serve. An app MAY build its own from these rules instead.
 * Conformance
 #+begin_src bash
 python3 gates/check.py --self-test
-python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/feedback]
+python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/feedback] [--slow]
 #+end_src
 - *G1* The gate uses only the Python standard library. It checks E, W, R, N,
   A, S, V, C and T from outside, over HTTP and by reading the data dir. It can't
@@ -688,6 +697,17 @@ python3 gates/check.py --url http://127.0.0.1:4860/ --data-dir DIR [--base /api/
 - =traces.jsonl= has no archive.
 
 * Changes
+- *0.4.0-draft.6* (2026-12-16): from an independent review (drydock exp
+  020). Any web page can loop requests at the loopback port; W1 and W2
+  refuse them, but T3 wrote a span for each, without bound. T4 caps those
+  spans at 60 a minute per problem word and counts the rest. In 0.4 rather
+  than later: a sealed T3 would have required the unbounded writes. The gate
+  sends 150 POSTs with a foreign =Origin= inside one window and checks that the
+  window holds at most 60 =origin= spans, then that a foreign =Host= still
+  leaves a =host= span (the cap is per word) and that 70 notes of malformed
+  JSON leave 70 =json= spans. =--slow= also waits for the window to end and
+  checks =dropped= on the next =origin= span; without it the gate prints
+  =T4 dropped not checked=.
 - *0.4.0-draft.5* (2026-12-16): owner's decision (drydock o50), from a survey
   of OpenTelemetry and per-worktree git config. Section I states the order:
   app config, then =REVIEW_NOTES_*=, then git; the owner only from app

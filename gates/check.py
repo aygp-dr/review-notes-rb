@@ -2,7 +2,7 @@
 """Conformance gate for the review-notes wire spec (spec.org). Standard library only.
 
   python3 gates/check.py --self-test
-  python3 gates/check.py --url http://127.0.0.1:PORT/ --data-dir DIR [--base /api/feedback] [--off-url URL]
+  python3 gates/check.py --url http://127.0.0.1:PORT/ --data-dir DIR [--base /api/feedback] [--off-url URL] [--slow]
 
 Exit 0 pass, 1 a rule failed (one line each, rule first), 2 could not check (never a pass).
 It checks E W R N A S V C T from outside: HTTP, and the files in the data dir. Not P or O (G1).
@@ -32,6 +32,9 @@ CAPS = MANIFEST["caps"]
 PATTERNS = {name: re.compile(pattern) for name, pattern in MANIFEST["patterns"].items()}
 SPAN = MANIFEST["span"]
 WAIT_S = 3
+T4_CAP, T4_WINDOW_S = 60, 60  # T4: spans per problem word per fixed window; the self-test shortens the window
+T4_BURST, T4_OTHER = 150, 70  # refusals the T4 check sends: W2's, then bad JSON
+T4_WORDS = ("host", "origin")  # T3's words for W1 and W2
 NOTE_KEYS = {"record", "id", "time", "trace_id", "status", "untrusted", "kind", "target", "path", "text", "strokes",
              "for", "delivered", "build", "page_build", "selector", "rect", "snapshot", "pixmap", "about_trace",
              "flags", "flags_overridden", "flags_source", "capture", "driver", "run", "agent", "images",
@@ -131,9 +134,10 @@ class Client:
 
 
 class Gate:
-    def __init__(self, url, data_dir, base, off_url=None):
+    def __init__(self, url, data_dir, base, off_url=None, slow=False):
         self.client, self.data, self.base = Client(url, base), pathlib.Path(data_dir), base
         self.off = Client(off_url, base) if off_url else None
+        self.slow, self.t4_mark = slow, 0
         self.failures, self.notes, self.prefix, self.claim = [], [], "app", {}
         self.where = {"params": {}, "hash": None}  # the claim's list (R1, N11), compiled
         self.tag = secrets.token_hex(3)
@@ -232,6 +236,38 @@ class Gate:
             self.expect("R", shaped, f"{why}: the {status} isn't {{\"error\": {{\"message\"}}}}")
             self.expect(rule, len(self.records()) == before, f"{why}: refused, but a record was written")
         return reply
+
+    def spans_since(self, mark, problem):
+        """T4: the spans with this problem word among traces.jsonl's lines from line `mark` on."""
+        return [s for s in self.lines(self.data / "traces.jsonl")[mark:]
+                if (s.get("attributes") or {}).get(f"{self.prefix}.feedback.problem") == problem]
+
+    def settled_spans(self, mark, problem):
+        """Wait for a server that writes spans late (WAIT_S), until their number stops changing."""
+        deadline, last = time.time() + WAIT_S, None
+        while True:
+            found = self.spans_since(mark, problem)
+            if len(found) == last or time.time() > deadline:
+                return found
+            last = len(found)
+            time.sleep(0.2)
+
+    @staticmethod
+    def started(span):
+        value = span.get("start_time_unix_nano")
+        return value if isinstance(value, int) else 0
+
+    def settle_t4(self):
+        """T4: a gate run just before this one may have filled a window, and check_guard needs its W1 and W2 spans.
+        A window ends at most T4_WINDOW_S after the last span written in it, so wait for that once."""
+        traces = self.lines(self.data / "traces.jsonl")
+        last = max((self.started(s) for s in traces
+                    if (s.get("attributes") or {}).get(f"{self.prefix}.feedback.problem") in T4_WORDS), default=0)
+        wait = (last + T4_WINDOW_S * 10 ** 9 - time.time_ns()) / 1e9 + 0.5
+        if last and wait > 0:
+            self.notes.append(f"T4 waited {wait:.0f} s for a window that an earlier run filled")
+            time.sleep(min(wait, T4_WINDOW_S + 0.5))
+        self.t4_mark = len(self.lines(self.data / "traces.jsonl"))
 
     # --- checks
 
@@ -1079,6 +1115,72 @@ class Gate:
                     "parallel notes were lost from the inbox or feedback.jsonl")
         self.unregister(agent)
 
+    def check_refusal_cap(self):
+        """T4: at most T4_CAP spans per W1/W2 problem word in a fixed window from the first; the rest counted, and the
+        first span after the window carries <p>.feedback.dropped. Other refusals keep a span each (T3).
+        The windows are read from the span times since settle_t4 (a fresh window then): greedily, each starts at the
+        first span at or after the end of the last. The burst runs inside one window: if the current one ends within
+        burst_s, it waits for it to end, so the burst starts a new one."""
+        window, cap, problem = T4_WINDOW_S * 10 ** 9, T4_CAP, "origin"
+        start, in_window = None, 0
+        for span in sorted(self.spans_since(self.t4_mark, problem), key=self.started):
+            if start is None or self.started(span) >= start + window:
+                start, in_window = self.started(span), 0
+            in_window += 1
+        self.expect("T4", in_window <= cap, f"{in_window} {problem!r} spans in one window before the burst, over {cap}")
+        burst_s = min(5.0, T4_WINDOW_S / 2)
+        if start is not None and time.time_ns() + burst_s * 1e9 >= start + window:
+            time.sleep(max(0.0, (start + window - time.time_ns()) / 1e9) + 0.25)
+            start, in_window = None, 0
+
+        mark = len(self.lines(self.data / "traces.jsonl"))
+        foreign = {**self.context(driver="human"), "Origin": "http://evil.example"}
+        for number in range(T4_BURST):
+            reply = self.client.send("POST", body=self.body(), headers=foreign)
+            if reply.status != 403:
+                return  # W2's own check reports it
+        burst = sorted(self.settled_spans(mark, problem), key=self.started)
+        if not burst:
+            return  # T3's check reports a refusal with no span
+        start = self.started(burst[0]) if start is None else start
+        if self.started(burst[-1]) >= start + window:
+            self.notes.append(f"T4 not checked: {T4_BURST} refusals outlasted the {T4_WINDOW_S} s window")
+            return
+        written = in_window + len(burst)
+        self.expect("T4", written <= cap, f"{T4_BURST} refusals with a foreign Origin, and the window holds {written} "
+                                          f"{problem!r} spans, over {cap}")
+
+        # per word: W1's word still has room
+        mark_host = len(self.lines(self.data / "traces.jsonl"))
+        reply = self.client.send("POST", body=self.body(), headers={**self.context(driver="human"), "Host": "evil.example",
+                                                                     "Origin": "http://evil.example", "Sec-Fetch-Site": "same-origin"})
+        self.expect("T4", reply.status != 421 or self.settled_spans(mark_host, "host"),
+                    f"a foreign Host right after {T4_BURST} foreign Origins left no 'host' span: the cap is per problem word")
+
+        # other refusals: a span each
+        mark_json = len(self.lines(self.data / "traces.jsonl"))
+        for number in range(T4_OTHER):
+            self.post(raw="{")
+        json_spans = self.settled_spans(mark_json, "json")
+        self.expect("T4", not json_spans or len(json_spans) >= T4_OTHER,
+                    f"{T4_OTHER} notes of malformed JSON left {len(json_spans)} 'json' spans: only W1 and W2 are capped")
+
+        if not self.slow:
+            self.notes.append("T4 dropped not checked: no --slow")
+            return
+        time.sleep(max(0.0, (start + window - time.time_ns()) / 1e9) + 0.25)
+        mark_after = len(self.lines(self.data / "traces.jsonl"))
+        self.client.send("POST", body=self.body(), headers=foreign)
+        after = self.settled_spans(mark_after, problem)
+        if not after:
+            return  # T3
+        # every refusal in the window before the burst was written (in_window <= cap), so only the burst lost any
+        expected = T4_BURST - len(burst)
+        got = (after[0].get("attributes") or {}).get(f"{self.prefix}.feedback.dropped")
+        if expected:
+            self.expect("T4", got == expected and type(got) is int,
+                        f"the first {problem!r} span after the window has feedback.dropped {got!r}, not {expected}")
+
     def check_files(self):
         for name in ("feedback.jsonl", "traces.jsonl", "inbox/_unrouted.jsonl"):
             broken = [r for r in self.lines(self.data / name) if str(r.get("record", "")).startswith("not ")]
@@ -1115,8 +1217,9 @@ class Gate:
     def run_all(self):
         self.preflight()
         try:
+            self.settle_t4()
             for check in (self.check_guard, self.check_routes, self.check_note, self.check_fields, self.check_ran, self.check_where, self.check_limits,
-                          self.check_snapshot, self.check_routing, self.check_owner, self.check_route, self.check_route_status, self.check_read, self.check_concurrent, self.check_off, self.check_files):
+                          self.check_snapshot, self.check_routing, self.check_owner, self.check_route, self.check_route_status, self.check_read, self.check_concurrent, self.check_refusal_cap, self.check_off, self.check_files):
                 try:
                     check()
                 except (KeyError, TypeError, AttributeError, IndexError, ValueError, OSError) as error:
@@ -1168,6 +1271,7 @@ def main():
     parser.add_argument("--data-dir")
     parser.add_argument("--off-url")
     parser.add_argument("--base", default=MANIFEST["base"])
+    parser.add_argument("--slow", action="store_true", help=f"also check T4's dropped count: waits up to {T4_WINDOW_S} s")
     options = parser.parse_args()
     if options.self_test:
         sys.path.insert(0, str(HERE))
@@ -1178,7 +1282,7 @@ def main():
     try:
         if not pathlib.Path(options.data_dir).is_dir():
             raise CannotCheck(f"G3: no data dir at {options.data_dir}")
-        gate = Gate(options.url, options.data_dir, options.base, options.off_url)
+        gate = Gate(options.url, options.data_dir, options.base, options.off_url, options.slow)
         failures = gate.run_all()
     except CannotCheck as problem:
         print(f"cannot check: {problem}", file=sys.stderr)
